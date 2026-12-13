@@ -116,7 +116,7 @@ input[type=range]:disabled{opacity:.35}
 .login input:focus{border-color:var(--accent)}
 .logout{background:none;border:0;color:var(--muted);font-size:13px;text-decoration:underline;margin-top:6px}
 .splitcard .btn{width:100%}
-.splitcard input{width:100%;height:48px;border-radius:14px;border:1px solid var(--line);background:var(--surface2);color:var(--text);padding:0 14px;font-size:16px;margin-bottom:10px;text-align:center;outline:none}
+/* .splitcard input */.splitcard-unused{width:100%;height:48px;border-radius:14px;border:1px solid var(--line);background:var(--surface2);color:var(--text);padding:0 14px;font-size:16px;margin-bottom:10px;text-align:center;outline:none}
 .splitcard .seg{margin:0 0 10px}
 .mvol{display:flex;align-items:center;gap:10px;margin-top:14px;color:var(--muted);direction:ltr}
 .mvol svg{flex-shrink:0}
@@ -977,7 +977,7 @@ class PitchShifter {
 </script>
 <script>
 'use strict';
-const VERSION = '1.0.6';
+const VERSION = '1.0.7';
 
 /* ---------- all user-facing text ---------- */
 const T = {
@@ -1048,8 +1048,8 @@ const T = {
   tooLong: 'שיר ארוך מ-10 דקות, אפשר לחתוך אותו קודם',
   noIos: 'הפיצול במכשיר לא עובד באייפון (חוסר זיכרון). אפשר במחשב',
   splitServer: 'פיצול לערוצים',
-  passPh: 'סיסמת הפיצול',
-  badPass: 'סיסמה שגויה',
+  limitIp: 'הגעת למכסת הפיצולים היומית, אפשר שוב מחר',
+  limitDay: 'השרת הגיע למכסה היומית, אפשר שוב מחר',
   uploading: 'מעלה את השיר…',
   serverSplitting: 'מפצל בשרת…',
   downloadingStems: 'מוריד את הערוצים…',
@@ -1421,7 +1421,7 @@ const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform 
 const SPLIT_URL = (CFG.split || 'https://deankilll--playback-web.modal.run').replace(/\/$/, '');
 function xhrUpload(url, file, onProg){
   return new Promise((res, rej) => {
-    const x = new XMLHttpRequest(); x.open('POST', url); x.setRequestHeader('X-Pass', S.pass || ''); x.setRequestHeader('Content-Type', 'application/octet-stream');
+    const x = new XMLHttpRequest(); x.open('POST', url); x.setRequestHeader('Content-Type', 'application/octet-stream');
     x.upload.onprogress = e => { if (e.lengthComputable) onProg(e.loaded / e.total); };
     x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch(e) {} if (x.status === 200) res(j); else rej(new Error(j.error || 'http' + x.status)); };
     x.onerror = () => rej(new Error('net')); x.send(file);
@@ -1438,7 +1438,7 @@ async function serverSplit(file, song, stems, onPhase, onProg, cancelled){
     if (cancelled()) throw new Error('cancel');
     await new Promise(z => setTimeout(z, 3000));
     onProg(0.15 + 0.75 * Math.min(0.97, (Date.now() - t0) / est));
-    try { r = await fetch(SPLIT_URL + '/result/' + encodeURIComponent(id), { headers: { 'X-Pass': S.pass || '' } }); }
+    try { r = await fetch(SPLIT_URL + '/result/' + encodeURIComponent(id)); }
     catch(e) { if (Date.now() - t0 > 25 * 60000) throw new Error('net'); continue; }
     if (r.status === 202) continue;
     if (r.status !== 200) { let j = {}; try { j = await r.json(); } catch(e) {} throw new Error(j.error || 'failed'); }
@@ -1766,7 +1766,6 @@ async function renderPlayer(id){
             <button data-n="4" class="${S.stemsMode === 4 ? 'on' : ''}">${T.stems4}</button>
             <button data-n="6" class="${S.stemsMode === 6 ? 'on' : ''}">${T.stems6}</button>
           </div>
-          ${S.pass ? '' : `<input id="passIn" type="password" autocomplete="current-password" placeholder="${T.passPh}">`}
           <button class="btn primary" id="splitGo">${T.splitServer}</button>
         </div>` : ''}
       </div>
@@ -1887,7 +1886,6 @@ async function renderPlayer(id){
   if (meta.local) {
     app.querySelectorAll('.splitcard .seg button').forEach(b => b.onclick = () => { S.stemsMode = +b.dataset.n; save(); app.querySelectorAll('.splitcard .seg button').forEach(x => x.classList.toggle('on', x === b)); });
     $('#splitGo').onclick = async () => {
-      const pi = $('#passIn'); if (pi) { if (!pi.value.trim()) { pi.focus(); return; } S.pass = pi.value.trim(); save(); }
       if (song.length / song.sr > 720) { toast(T.tooLong); return; }
       engine.pause();
       const modal = $('#modal'), bar = $('#mBar i'), cancel = $('#mCancel'); let stop = false;
@@ -1898,9 +1896,8 @@ async function renderPlayer(id){
         await saveSong(res, meta.dur); SONGS[res.id] = res; modal.hidden = true; toast(T.savedToast); location.hash = '#song-' + res.id;
       } catch(e) {
         modal.hidden = true; if (stop || (e && e.message === 'cancel')) return;
-        if (e.message === 'auth') { S.pass = null; save(); toast(T.badPass); renderPlayer(id); return; }
         console.error(e);
-        toast(e.message === 'too_long' ? T.tooLong : e.message === 'too_big' ? T.tooBig : e.message === 'net' ? T.netFail : T.splitFail);
+        toast(e.message === 'limit_ip' ? T.limitIp : e.message === 'limit_day' ? T.limitDay : e.message === 'too_long' ? T.tooLong : e.message === 'too_big' ? T.tooBig : e.message === 'net' ? T.netFail : T.splitFail);
       }
     };
   }

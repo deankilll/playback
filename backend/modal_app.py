@@ -1,8 +1,12 @@
 """Playback backend on Modal (no database).
 
-POST /split?stems=4|6   header X-Pass: <app password>, body: the audio file
+Open to anyone (no password). Credits are protected by daily caps:
+PER_IP_DAY splits per device/network and DAY_TOTAL splits for everyone.
+
+POST /split?stems=4|6   body: the audio file
   -> {"id": "<job id>"}; the split runs on a T4 GPU in the background.
-GET  /result/<id>       header X-Pass
+  -> 429 {"error": "limit_ip" | "limit_day"} when a cap is reached
+GET  /result/<id>
   -> 202 {"state": "running"} while working
   -> 200 application/octet-stream when done:
        4 bytes little-endian = length of a JSON header,
@@ -12,7 +16,7 @@ GET  /result/<id>       header X-Pass
 Nothing is stored: the audio lives only in the job's memory, and a job's
 result is kept by Modal for a limited time.
 """
-import hmac
+import datetime
 import json
 import os
 import struct
@@ -26,6 +30,8 @@ app = modal.App("playback")
 MODELS = {4: "htdemucs", 6: "htdemucs_6s"}
 MAX_SECONDS = 12 * 60
 MAX_BYTES = 80 * 1024 * 1024
+PER_IP_DAY = 5
+DAY_TOTAL = 40
 
 gpu_image = (
     modal.Image.debian_slim(python_version="3.11")
@@ -34,7 +40,7 @@ gpu_image = (
     .run_commands("python -c \"from demucs.pretrained import get_model; get_model('htdemucs'); get_model('htdemucs_6s')\"")
 )
 web_image = modal.Image.debian_slim(python_version="3.11").pip_install("fastapi[standard]")
-auth = modal.Secret.from_name("playback-auth")  # APP_PASSWORD
+limits = modal.Dict.from_name("playback-limits", create_if_missing=True)
 
 
 class SplitError(Exception):
@@ -65,7 +71,7 @@ def split(audio: bytes, stems: int) -> dict:
         return {name[:-4]: open(os.path.join(folder, name), "rb").read() for name in sorted(os.listdir(folder)) if name.endswith(".mp3")}
 
 
-@app.function(image=web_image, secrets=[auth])
+@app.function(image=web_image)
 @modal.concurrent(max_inputs=20)
 @modal.asgi_app()
 def web():
@@ -76,18 +82,25 @@ def web():
     api = FastAPI()
     api.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
-    def ok(req: Request) -> bool:
-        given = req.headers.get("x-pass", "").encode()
-        return hmac.compare_digest(given, os.environ["APP_PASSWORD"].encode())
+    def client_ip(req: Request) -> str:
+        fwd = req.headers.get("x-forwarded-for", "")
+        return fwd.split(",")[0].strip() or (req.client.host if req.client else "?")
 
-    @api.get("/ping")
-    async def ping(req: Request):
-        return {"ok": ok(req)}
+    async def take_slot(req: Request):
+        day = datetime.datetime.utcnow().strftime("%Y-%m-%d")
+        k_day, k_ip = "d:" + day, "i:" + day + ":" + client_ip(req)
+        n_day = await limits.get.aio(k_day, 0)
+        n_ip = await limits.get.aio(k_ip, 0)
+        if n_day >= DAY_TOTAL:
+            return "limit_day"
+        if n_ip >= PER_IP_DAY:
+            return "limit_ip"
+        await limits.put.aio(k_day, n_day + 1)
+        await limits.put.aio(k_ip, n_ip + 1)
+        return None
 
     @api.post("/split")
     async def start(req: Request, stems: int = 4):
-        if not ok(req):
-            return JSONResponse({"error": "auth"}, 401)
         if stems not in MODELS:
             return JSONResponse({"error": "stems"}, 400)
         body = await req.body()
@@ -95,13 +108,14 @@ def web():
             return JSONResponse({"error": "empty"}, 400)
         if len(body) > MAX_BYTES:
             return JSONResponse({"error": "too_big"}, 413)
+        over = await take_slot(req)
+        if over:
+            return JSONResponse({"error": over}, 429)
         call = await split.spawn.aio(body, stems)
         return {"id": call.object_id}
 
     @api.get("/result/{call_id}")
     async def result(req: Request, call_id: str):
-        if not ok(req):
-            return JSONResponse({"error": "auth"}, 401)
         try:
             call = modal.FunctionCall.from_id(call_id)
             files = await call.get.aio(timeout=0)
