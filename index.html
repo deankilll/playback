@@ -973,7 +973,7 @@ class PitchShifter {
 </script>
 <script>
 'use strict';
-const VERSION = '1.0.3';
+const VERSION = '1.0.4';
 
 /* ---------- all user-facing text ---------- */
 const T = {
@@ -1389,28 +1389,56 @@ const DEMUCS_URL = 'https://cdn.jsdelivr.net/npm/demucs-web@' + DEMUCS_VER + '/s
 async function getModel(url, onProg){
   try { const c = await caches.open('playback-model-v1'), hit = await c.match(url); if (hit) return await hit.arrayBuffer(); } catch(e) {}
   const r = await fetch(url); if (!r.ok) throw new Error('model ' + r.status);
-  const total = +r.headers.get('Content-Length') || 172e6, rd = r.body.getReader(), chunks = []; let got = 0;
-  for (;;) { const { done, value } = await rd.read(); if (done) break; chunks.push(value); got += value.length; onProg(Math.min(1, got / total)); }
-  const buf = new Uint8Array(got); let o = 0; for (const c of chunks) { buf.set(c, o); o += c.length; }
-  try { const c = await caches.open('playback-model-v1'); await c.put(url, new Response(buf.buffer.slice(0))); } catch(e) {}
+  let cacheP = null;
+  try { const c = await caches.open('playback-model-v1'); cacheP = c.put(url, r.clone()).catch(() => {}); } catch(e) {}
+  const len = +r.headers.get('Content-Length') || 0, total = len || 172e6, rd = r.body.getReader();
+  let buf = len ? new Uint8Array(len) : null, chunks = [], got = 0;
+  for (;;) {
+    const { done, value } = await rd.read(); if (done) break;
+    if (buf && got + value.length <= buf.length) buf.set(value, got); else { if (buf) { chunks.push(buf.subarray(0, got)); buf = null; } chunks.push(value); }
+    got += value.length; onProg(Math.min(1, got / total));
+  }
+  if (!buf) { buf = new Uint8Array(got); let o = 0; for (const c of chunks) { buf.set(c, o); o += c.length; } chunks = null; }
+  if (cacheP) await cacheP;
   return buf.buffer;
 }
+const WIN = (window.PLAYBACK_WIN || 40), OVL = (window.PLAYBACK_OV || 1);
 async function splitOnDevice(song, onPhase, onProg, cancelled){
   onPhase(T.dlModel);
   const ort = await import(ORT_URL + 'ort.webgpu.min.mjs');
   const { DemucsProcessor, CONSTANTS } = await import(DEMUCS_URL);
   ort.env.wasm.wasmPaths = ORT_URL;
-  const buf = await getModel(CONSTANTS.DEFAULT_MODEL_URL, p => { onProg(p); if (cancelled()) throw new Error('cancel'); });
+  let buf = await getModel(CONSTANTS.DEFAULT_MODEL_URL, p => { onProg(p); if (cancelled()) throw new Error('cancel'); });
   onPhase(T.initModel); onProg(0);
-  const proc = new DemucsProcessor({ ort, onProgress: ({ progress }) => { onProg(progress); if (cancelled()) throw new Error('cancel'); } });
-  await proc.loadModel(buf);
+  let inner = 0, outer = 0, wins = 1;
+  const proc = new DemucsProcessor({ ort, onProgress: ({ progress }) => { inner = progress; onProg((outer + inner) / wins); if (cancelled()) throw new Error('cancel'); } });
+  await proc.loadModel(buf); buf = null;
   onPhase(T.splitting);
-  const n = song.length, L = new Float32Array(n), R = new Float32Array(n), d = song.data.full;
-  for (let i = 0; i < n; i++) { L[i] = d[2*i] / 32768; R[i] = d[2*i+1] / 32768; }
-  const out = await proc.separate(L, R);
-  const toI = (l, r) => { const o = new Int16Array(n * 2); for (let i = 0; i < n; i++) { o[2*i] = Math.max(-32767, Math.min(32767, Math.round(l[i] * 32767))); o[2*i+1] = Math.max(-32767, Math.min(32767, Math.round(r[i] * 32767))); } return o; };
-  const data = {}; for (const k of ['vocals','drums','bass','other']) data[k] = toI(out[k].left, out[k].right);
-  return { id: 's' + Date.now().toString(36), title: song.title, key: '', bpm: 0, sr: song.sr, length: n, stems: ['vocals','drums','bass','other'], data };
+  const n = song.length, sr = song.sr, d = song.data.full, names = ['vocals','drums','bass','other'];
+  const win = Math.round(WIN * sr), ov = Math.round(OVL * sr), step = win;
+  wins = Math.max(1, Math.ceil(n / step));
+  const data = {}; for (const k of names) data[k] = new Int16Array(n * 2);
+  for (let w = 0; w < wins; w++) {
+    outer = w; inner = 0;
+    const a = w * step, b = Math.min(n, a + step + (w < wins - 1 ? ov : 0)), m = b - a;
+    const L = new Float32Array(m), R = new Float32Array(m);
+    for (let i = 0; i < m; i++) { L[i] = d[2*(a+i)] / 32768; R[i] = d[2*(a+i)+1] / 32768; }
+    const out = await proc.separate(L, R);
+    for (const k of names) {
+      const o = out[k], dst = data[k];
+      for (let i = 0; i < m; i++) {
+        let g = 1;
+        if (w > 0 && i < ov) g = i / ov;
+        if (w < wins - 1 && i >= m - ov) g = Math.min(g, (m - i) / ov);
+        const j = 2 * (a + i);
+        dst[j] += Math.round(Math.max(-1, Math.min(1, o.left[i])) * 32767 * g);
+        dst[j+1] += Math.round(Math.max(-1, Math.min(1, o.right[i])) * 32767 * g);
+      }
+    }
+    await new Promise(r => setTimeout(r, 0));
+  }
+  onProg(1);
+  return { id: 's' + Date.now().toString(36), title: song.title, key: '', bpm: 0, sr, length: n, stems: names, data };
 }
 for (const k of Object.keys(S.settings)) if (/^l[0-9a-z]+$/.test(k)) delete S.settings[k];
 function setAuth(j){ S.auth = { at: j.access_token, rt: j.refresh_token, exp: Date.now() + (j.expires_in || 3600) * 1000 - 60000 }; save(); }
