@@ -973,7 +973,7 @@ class PitchShifter {
 </script>
 <script>
 'use strict';
-const VERSION = '1.0.2';
+const VERSION = '1.0.3';
 
 /* ---------- all user-facing text ---------- */
 const T = {
@@ -1036,6 +1036,16 @@ const T = {
   st: { queued: 'בתור', downloading: 'מוריד', separating: 'מפצל', ready: 'מוכן', blocked: 'יוטיוב חסם', error: 'שגיאה', local: 'מקומי' },
   blockedHint: 'העלי קובץ MP3',
   netFail: 'אין חיבור לשרת',
+  splitHere: 'פיצול לערוצים במכשיר',
+  dlModel: 'מוריד את מנוע הפיצול (פעם אחת בלבד)…',
+  initModel: 'מכין את המנוע…',
+  splitting: 'מפצל…',
+  noGpu: 'אין האצת גרפיקה במכשיר הזה, הפיצול יהיה איטי מאוד',
+  tooLong: 'שיר ארוך מ-10 דקות, אפשר לחתוך אותו קודם',
+  splitFail: 'הפיצול נכשל',
+  saved: 'שמור',
+  savedToast: 'השיר נשמר בספרייה',
+  engineLoadFail: 'לא הצלחתי לטעון את מנוע הפיצול. צריך אינטרנט בפעם הראשונה',
   previewNoSave: 'בתצוגה המקדימה של Claude אי אפשר לשמור MP3',
   stems: { full: 'מיקס', vocals: 'קול', drums: 'תופים', bass: 'בס', other: 'אחר', guitar: 'גיטרה', piano: 'פסנתר' },
 };
@@ -1331,6 +1341,8 @@ const stemList = n => n === 6 ? ['vocals','drums','bass','guitar','piano','other
 function songMeta(id){
   if (id === 'demo') return { id: 'demo', title: T.demoTitle, key: 'Am', bpm: 96, stems: ['vocals','drums','bass','other'], dur: 31, ready: true };
   if (LOCAL[id]) return { id, title: LOCAL[id].title, key: '', bpm: 0, stems: ['full'], dur: LOCAL[id].dur, ready: true, local: true };
+  const sv = SAVED.find(x => x.id === id);
+  if (sv) return { id, title: sv.title, key: '', bpm: 0, stems: sv.stems, dur: sv.dur, ready: true, saved: true };
   const v = SRV.find(x => x.id === id);
   if (v) return { id, title: v.title || (v.video_id ? 'youtu.be/' + v.video_id : '…'), videoId: v.video_id, stems: v.stems && v.stems.length ? ORDER.filter(k => v.stems.includes(k)) : stemList(v.stems_mode), key: v.key || '', bpm: v.bpm ? Math.round(v.bpm) : 0, dur: v.duration || 0, ready: v.status === 'ready', status: v.status, srv: true };
   const q = S.queue.find(x => x.id === id);
@@ -1353,6 +1365,53 @@ const ONLINE = !!(CFG.url && CFG.anon && CFG.start);
 const ORDER = ['vocals','drums','bass','guitar','piano','other'];
 let SRV = [];
 const LOCAL = {};
+let SAVED = [];
+const idb = () => new Promise((res, rej) => { const r = indexedDB.open('playback', 1); r.onupgradeneeded = () => { r.result.createObjectStore('meta', { keyPath: 'id' }); r.result.createObjectStore('audio'); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const idbReq = (store, mode, fn) => idb().then(db => new Promise((res, rej) => { const t = db.transaction(store, mode), r = fn(t.objectStore(store)); t.oncomplete = () => res(r && r.result); t.onerror = t.onabort = () => rej(t.error); }));
+async function loadSaved(){ try { SAVED = (await idbReq('meta', 'readonly', st => st.getAll())) || []; SAVED.sort((a, b) => b.created - a.created); } catch(e) { SAVED = []; } }
+async function saveSong(song, dur){
+  await idbReq('audio', 'readwrite', st => st.put({ sr: song.sr, length: song.length, data: song.data }, song.id));
+  await idbReq('meta', 'readwrite', st => st.put({ id: song.id, title: song.title, stems: song.stems, dur, created: Date.now() }));
+  try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch(e) {}
+  await loadSaved();
+}
+async function loadSavedSong(m){
+  const a = await idbReq('audio', 'readonly', st => st.get(m.id));
+  if (!a) throw new Error('missing');
+  return { id: m.id, title: m.title, key: '', bpm: 0, sr: a.sr, length: a.length, stems: m.stems, data: a.data };
+}
+async function deleteSaved(id){ await idbReq('audio', 'readwrite', st => st.delete(id)); await idbReq('meta', 'readwrite', st => st.delete(id)); await loadSaved(); }
+
+/* ---------- in-browser separation (Demucs via onnxruntime-web, loaded on demand) ---------- */
+const ORT_VER = '1.31.1', DEMUCS_VER = '1.0.2';
+const ORT_URL = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@' + ORT_VER + '/dist/';
+const DEMUCS_URL = 'https://cdn.jsdelivr.net/npm/demucs-web@' + DEMUCS_VER + '/src/index.js';
+async function getModel(url, onProg){
+  try { const c = await caches.open('playback-model-v1'), hit = await c.match(url); if (hit) return await hit.arrayBuffer(); } catch(e) {}
+  const r = await fetch(url); if (!r.ok) throw new Error('model ' + r.status);
+  const total = +r.headers.get('Content-Length') || 172e6, rd = r.body.getReader(), chunks = []; let got = 0;
+  for (;;) { const { done, value } = await rd.read(); if (done) break; chunks.push(value); got += value.length; onProg(Math.min(1, got / total)); }
+  const buf = new Uint8Array(got); let o = 0; for (const c of chunks) { buf.set(c, o); o += c.length; }
+  try { const c = await caches.open('playback-model-v1'); await c.put(url, new Response(buf.buffer.slice(0))); } catch(e) {}
+  return buf.buffer;
+}
+async function splitOnDevice(song, onPhase, onProg, cancelled){
+  onPhase(T.dlModel);
+  const ort = await import(ORT_URL + 'ort.webgpu.min.mjs');
+  const { DemucsProcessor, CONSTANTS } = await import(DEMUCS_URL);
+  ort.env.wasm.wasmPaths = ORT_URL;
+  const buf = await getModel(CONSTANTS.DEFAULT_MODEL_URL, p => { onProg(p); if (cancelled()) throw new Error('cancel'); });
+  onPhase(T.initModel); onProg(0);
+  const proc = new DemucsProcessor({ ort, onProgress: ({ progress }) => { onProg(progress); if (cancelled()) throw new Error('cancel'); } });
+  await proc.loadModel(buf);
+  onPhase(T.splitting);
+  const n = song.length, L = new Float32Array(n), R = new Float32Array(n), d = song.data.full;
+  for (let i = 0; i < n; i++) { L[i] = d[2*i] / 32768; R[i] = d[2*i+1] / 32768; }
+  const out = await proc.separate(L, R);
+  const toI = (l, r) => { const o = new Int16Array(n * 2); for (let i = 0; i < n; i++) { o[2*i] = Math.max(-32767, Math.min(32767, Math.round(l[i] * 32767))); o[2*i+1] = Math.max(-32767, Math.min(32767, Math.round(r[i] * 32767))); } return o; };
+  const data = {}; for (const k of ['vocals','drums','bass','other']) data[k] = toI(out[k].left, out[k].right);
+  return { id: 's' + Date.now().toString(36), title: song.title, key: '', bpm: 0, sr: song.sr, length: n, stems: ['vocals','drums','bass','other'], data };
+}
 for (const k of Object.keys(S.settings)) if (/^l[0-9a-z]+$/.test(k)) delete S.settings[k];
 function setAuth(j){ S.auth = { at: j.access_token, rt: j.refresh_token, exp: Date.now() + (j.expires_in || 3600) * 1000 - 60000 }; save(); }
 async function login(email, password){
@@ -1447,7 +1506,7 @@ function bindTheme(){
 let pollT = 0, blockedId = null;
 function libItems(){
   const srv = ONLINE ? SRV.map(v => songMeta(v.id)) : S.queue.map(q => songMeta(q.id));
-  return [songMeta('demo'), ...Object.keys(LOCAL).map(songMeta), ...srv];
+  return [songMeta('demo'), ...Object.keys(LOCAL).map(songMeta), ...SAVED.map(x => songMeta(x.id)), ...srv];
 }
 function renderLogin(){
   cancelAnimationFrame(raf); engine.pause(); clearInterval(pollT);
@@ -1471,6 +1530,7 @@ function renderHome(){
   cancelAnimationFrame(raf);
   engine.pause();
   clearInterval(pollT);
+  loadSaved().then(paintLib);
   app.innerHTML = `<div class="wrap">
     ${header(`<span class="t">${T.app}</span><span class="ver">v${VERSION}</span>`)}
     <div class="card">
@@ -1513,6 +1573,7 @@ function paintLib(){
     if (e.target.closest('.del')) {
       if (ONLINE && id !== 'demo' && !LOCAL[id]) { const m = SRV.find(v => v.id === id); try { await removeSong(m); await listSongs(); } catch(x) { toast(T.netFail); return; } }
       else if (LOCAL[id]) { delete LOCAL[id]; delete SONGS[id]; }
+      else if (SAVED.some(x => x.id === id)) { try { await deleteSaved(id); delete SONGS[id]; } catch(x) { toast(T.splitFail); return; } }
       else S.queue = S.queue.filter(q => q.id !== id);
       delete S.settings[id]; save(); paintLib(); return;
     }
@@ -1523,9 +1584,9 @@ function paintLib(){
 }
 function itemHTML(m){
   const thumb = m.videoId ? `<img alt="" src="https://i.ytimg.com/vi/${esc(m.videoId)}/mqdefault.jpg">` : I.note;
-  const st = m.local ? 'local' : m.srv ? m.status : m.ready ? 'ready' : 'waiting';
-  const chipTxt = st === 'waiting' ? T.waiting : T.st[st] || st;
-  const chipCls = st === 'ready' ? 'ok' : st === 'local' ? 'loc' : st === 'error' || st === 'blocked' ? 'err' : 'wait';
+  const st = m.local ? 'local' : m.saved ? 'saved' : m.srv ? m.status : m.ready ? 'ready' : 'waiting';
+  const chipTxt = st === 'waiting' ? T.waiting : (st === 'saved' ? T.saved : T.st[st]) || st;
+  const chipCls = st === 'ready' || st === 'saved' ? 'ok' : st === 'local' ? 'loc' : st === 'error' || st === 'blocked' ? 'err' : 'wait';
   const ch = m.stems.length > 1 ? m.stems.length + ' ' + T.channels : '';
   const parts = (st === 'blocked' ? [T.blockedHint] : m.ready ? [m.key, m.bpm ? m.bpm + ' BPM' : '', m.dur ? fmtTime(m.dur) : '', ch] : [ch]).filter(Boolean);
   return `<div class="item" role="button" tabindex="0" data-id="${esc(m.id)}" data-ready="${m.ready ? 1 : 0}" data-status="${esc(st)}">
@@ -1545,7 +1606,7 @@ async function renderPlayer(id){
   bindTheme(); $('#backBtn').onclick = () => { location.hash = ''; };
   await new Promise(r => setTimeout(r, 30));
   if (!SONGS[id]) {
-    try { SONGS[id] = id === 'demo' ? synthDemo() : await loadServerSong(meta, p => { const l = $('.loading'); if (l) l.textContent = T.loading + ' ' + Math.round(p * 100) + '%'; }); }
+    try { SONGS[id] = id === 'demo' ? synthDemo() : meta.saved ? await loadSavedSong(meta) : await loadServerSong(meta, p => { const l = $('.loading'); if (l) l.textContent = T.loading + ' ' + Math.round(p * 100) + '%'; }); }
     catch(e) { console.error(e); toast(T.netFail); location.hash = ''; return; }
   }
   if (location.hash !== '#song-' + id) return;
@@ -1615,12 +1676,7 @@ async function renderPlayer(id){
         </div>
         ${meta.local ? `<div class="card splitcard">
           <h2>${T.splitSong}</h2>
-          <div class="seg" role="radiogroup">
-            <button data-n="4" class="${S.stemsMode === 4 ? 'on' : ''}">${T.stems4}</button>
-            <button data-n="6" class="${S.stemsMode === 6 ? 'on' : ''}">${T.stems6}</button>
-          </div>
-          <button class="btn primary" id="splitGo" style="margin-top:10px"${ONLINE ? '' : ' disabled'}>${T.splitSong}</button>
-          ${ONLINE ? '' : `<div class="sub">${T.splitNeedServer}</div>`}
+          <button class="btn primary" id="splitGo">${T.splitHere}</button>
         </div>` : ''}
       </div>
     </div>
@@ -1737,11 +1793,20 @@ async function renderPlayer(id){
   });
 
   if (meta.local) {
-    app.querySelectorAll('.splitcard .seg button').forEach(b => b.onclick = () => { S.stemsMode = +b.dataset.n; save(); app.querySelectorAll('.splitcard .seg button').forEach(x => x.classList.toggle('on', x === b)); });
     $('#splitGo').onclick = async () => {
-      const go = $('#splitGo'); go.disabled = true; go.textContent = T.sending;
-      try { await sendForSplit(LOCAL[id].file, LOCAL[id].title); toast(T.sent); location.hash = ''; }
-      catch(e) { console.error(e); toast(e.message === 'big' ? T.tooBig : T.netFail); go.disabled = false; go.textContent = T.splitSong; }
+      if (song.length / song.sr > 600) { toast(T.tooLong); return; }
+      if (!('gpu' in navigator)) toast(T.noGpu);
+      engine.pause();
+      const modal = $('#modal'), bar = $('#mBar i'), cancel = $('#mCancel'); let stop = false;
+      $('#mTitle').textContent = T.dlModel; $('#mName').textContent = song.title; bar.style.width = '0%'; $('#mGo').hidden = true;
+      cancel.textContent = T.cancel; modal.hidden = false; cancel.onclick = () => { stop = true; modal.hidden = true; };
+      try {
+        const res = await splitOnDevice(song, t => { $('#mTitle').textContent = t; }, p => { bar.style.width = Math.round(p * 100) + '%'; }, () => stop);
+        await saveSong(res, meta.dur); SONGS[res.id] = res; modal.hidden = true; toast(T.savedToast); location.hash = '#song-' + res.id;
+      } catch(e) {
+        modal.hidden = true; if (stop || (e && e.message === 'cancel')) return;
+        console.error(e); toast(/import|fetch|model|Failed/i.test(String(e && e.message)) ? T.engineLoadFail : T.splitFail);
+      }
     };
   }
   refreshStems(); refreshPitch(); refreshTempo();
