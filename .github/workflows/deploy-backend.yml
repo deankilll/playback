@@ -1,0 +1,26 @@
+name: Deploy backend to Modal
+
+on:
+  push:
+    branches: [main]
+    paths: ["backend/**", ".github/workflows/deploy-backend.yml"]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install modal
+      - name: Store the app password in Modal
+        env:
+          APP_PASSWORD: ${{ secrets.APP_PASSWORD }}
+        run: modal secret create playback-auth APP_PASSWORD="$APP_PASSWORD" --force
+      - name: Deploy
+        run: modal deploy backend/modal_app.py

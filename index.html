@@ -116,6 +116,10 @@ input[type=range]:disabled{opacity:.35}
 .login input:focus{border-color:var(--accent)}
 .logout{background:none;border:0;color:var(--muted);font-size:13px;text-decoration:underline;margin-top:6px}
 .splitcard .btn{width:100%}
+.splitcard input{width:100%;height:48px;border-radius:14px;border:1px solid var(--line);background:var(--surface2);color:var(--text);padding:0 14px;font-size:16px;margin-bottom:10px;text-align:center;outline:none}
+.splitcard .seg{margin:0 0 10px}
+.mvol{display:flex;align-items:center;gap:10px;margin-top:14px;color:var(--muted);direction:ltr}
+.mvol svg{flex-shrink:0}
 .tempo-range{margin-top:8px}
 
 .dl .btn.primary{width:100%;height:56px;font-size:17px}
@@ -973,7 +977,7 @@ class PitchShifter {
 </script>
 <script>
 'use strict';
-const VERSION = '1.0.5';
+const VERSION = '1.0.6';
 
 /* ---------- all user-facing text ---------- */
 const T = {
@@ -1043,6 +1047,14 @@ const T = {
   noGpu: 'אין האצת גרפיקה במכשיר הזה, הפיצול יהיה איטי מאוד',
   tooLong: 'שיר ארוך מ-10 דקות, אפשר לחתוך אותו קודם',
   noIos: 'הפיצול במכשיר לא עובד באייפון (חוסר זיכרון). אפשר במחשב',
+  splitServer: 'פיצול לערוצים',
+  passPh: 'סיסמת הפיצול',
+  badPass: 'סיסמה שגויה',
+  uploading: 'מעלה את השיר…',
+  serverSplitting: 'מפצל בשרת…',
+  downloadingStems: 'מוריד את הערוצים…',
+  bgHint: 'אפשר להשאיר את המסך פתוח עד הסוף',
+  volume: 'ווליום',
   splitFail: 'הפיצול נכשל',
   saved: 'שמור',
   savedToast: 'השיר נשמר בספרייה',
@@ -1093,6 +1105,7 @@ const I = {
   solo: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-6h3zM3 19a2 2 0 0 0 2 2h1v-6H3z"/></svg>',
   minus: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 12h14"/></svg>',
   plus: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  vol: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>',
   rew: '<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4h4"/></svg>',
   fwd: '<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v4h-4"/></svg>',
   up: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V5M7 10l5-5 5 5M5 20h14"/></svg>',
@@ -1354,6 +1367,7 @@ function getSettings(id, stems){
   for (const k of stems) { if (s.vol[k] == null) s.vol[k] = 1; }
   return s;
 }
+function playGains(set, stems){ const g = gainsOf(set, stems), m = set.master == null ? 1 : set.master; for (const k in g) g[k] *= m; return g; }
 function gainsOf(set, stems){
   const anySolo = stems.some(k => set.solo[k]), g = {};
   for (const k of stems) g[k] = (set.mute[k] || (anySolo && !set.solo[k])) ? 0 : set.vol[k];
@@ -1404,6 +1418,47 @@ async function getModel(url, onProg){
   return buf.buffer;
 }
 const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const SPLIT_URL = (CFG.split || 'https://deankilll--playback-web.modal.run').replace(/\/$/, '');
+function xhrUpload(url, file, onProg){
+  return new Promise((res, rej) => {
+    const x = new XMLHttpRequest(); x.open('POST', url); x.setRequestHeader('X-Pass', S.pass || ''); x.setRequestHeader('Content-Type', 'application/octet-stream');
+    x.upload.onprogress = e => { if (e.lengthComputable) onProg(e.loaded / e.total); };
+    x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch(e) {} if (x.status === 200) res(j); else rej(new Error(j.error || 'http' + x.status)); };
+    x.onerror = () => rej(new Error('net')); x.send(file);
+  });
+}
+async function serverSplit(file, song, stems, onPhase, onProg, cancelled){
+  if (file.size > 80 * 1024 * 1024) throw new Error('too_big');
+  onPhase(T.uploading);
+  const { id } = await xhrUpload(SPLIT_URL + '/split?stems=' + stems, file, p => onProg(p * 0.15));
+  onPhase(T.serverSplitting);
+  const t0 = Date.now(), est = 40000 + (song.length / song.sr) * (stems === 6 ? 700 : 450);
+  let r;
+  for (;;) {
+    if (cancelled()) throw new Error('cancel');
+    await new Promise(z => setTimeout(z, 3000));
+    onProg(0.15 + 0.75 * Math.min(0.97, (Date.now() - t0) / est));
+    try { r = await fetch(SPLIT_URL + '/result/' + encodeURIComponent(id), { headers: { 'X-Pass': S.pass || '' } }); }
+    catch(e) { if (Date.now() - t0 > 25 * 60000) throw new Error('net'); continue; }
+    if (r.status === 202) continue;
+    if (r.status !== 200) { let j = {}; try { j = await r.json(); } catch(e) {} throw new Error(j.error || 'failed'); }
+    break;
+  }
+  onPhase(T.downloadingStems);
+  const buf = await r.arrayBuffer(), hl = new DataView(buf).getUint32(0, true);
+  const head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, hl)));
+  let off = 4 + hl; const parts = {};
+  for (const st of head.stems) { parts[st.name] = buf.slice(off, off + st.size); off += st.size; }
+  const names = ORDER.filter(k => parts[k]), data = {}; let sr = 44100, len = 0, i = 0;
+  for (const k of names) {
+    if (cancelled()) throw new Error('cancel');
+    const ab = await decodeBuf(parts[k]); parts[k] = null;
+    data[k] = toInt16(ab); sr = ab.sampleRate; len = Math.max(len, ab.length);
+    onProg(0.9 + 0.1 * (++i / names.length));
+  }
+  for (const k of names) if (data[k].length < len * 2) { const a = new Int16Array(len * 2); a.set(data[k]); data[k] = a; }
+  return { id: 's' + Date.now().toString(36), title: song.title, key: '', bpm: 0, sr, length: len, stems: names, data };
+}
 const WIN = (window.PLAYBACK_WIN || 40), OVL = (window.PLAYBACK_OV || 1);
 async function splitOnDevice(song, onPhase, onProg, cancelled){
   onPhase(T.dlModel);
@@ -1643,7 +1698,7 @@ async function renderPlayer(id){
   const song = SONGS[id], set = getSettings(id, song.stems);
   if (engine.song !== song) engine.setSong(song);
   engine.semis = set.semis; engine.tempo = set.tempo; engine.resetPipe();
-  engine.setGains(gainsOf(set, song.stems));
+  engine.setGains(playGains(set, song.stems));
   const dur = song.length / song.sr;
 
   app.innerHTML = `<div class="wrap wide">
@@ -1658,6 +1713,7 @@ async function renderPlayer(id){
             <button class="play" id="playBtn" aria-label="${T.play}">${I.play}</button>
             <button class="skip" id="fwd" aria-label="+5">${I.fwd}<span>5</span></button>
           </div>
+          <div class="mvol">${I.vol}<input type="range" id="mVol" min="0" max="100" step="1" value="${Math.round((set.master == null ? 1 : set.master) * 100)}" aria-label="${T.volume}"></div>
         </div>
         ${song.stems.length > 1 ? `<div class="card">
           <h2>${T.channels}</h2>
@@ -1706,7 +1762,12 @@ async function renderPlayer(id){
         </div>
         ${meta.local ? `<div class="card splitcard">
           <h2>${T.splitSong}</h2>
-          <button class="btn primary" id="splitGo">${T.splitHere}</button>
+          <div class="seg" role="radiogroup">
+            <button data-n="4" class="${S.stemsMode === 4 ? 'on' : ''}">${T.stems4}</button>
+            <button data-n="6" class="${S.stemsMode === 6 ? 'on' : ''}">${T.stems6}</button>
+          </div>
+          ${S.pass ? '' : `<input id="passIn" type="password" autocomplete="current-password" placeholder="${T.passPh}">`}
+          <button class="btn primary" id="splitGo">${T.splitServer}</button>
         </div>` : ''}
       </div>
     </div>
@@ -1743,7 +1804,7 @@ async function renderPlayer(id){
     });
     const p = currentPreset();
     app.querySelectorAll('.presets button').forEach(b => b.classList.toggle('on', b.dataset.p === p));
-    engine.setGains(gainsOf(set, song.stems));
+    engine.setGains(playGains(set, song.stems));
     refreshWhat(); save();
   };
   const currentPreset = () => {
@@ -1757,7 +1818,7 @@ async function renderPlayer(id){
   app.querySelectorAll('.stem').forEach(row => {
     const k = row.dataset.k, r = $('input', row);
     setRangeFill(r);
-    r.oninput = () => { set.vol[k] = +r.value / 100; setRangeFill(r); engine.setGains(gainsOf(set, song.stems)); };
+    r.oninput = () => { set.vol[k] = +r.value / 100; setRangeFill(r); engine.setGains(playGains(set, song.stems)); };
     r.onchange = () => save();
     $('.mute', row).onclick = () => { set.mute[k] = !set.mute[k]; refreshStems(); };
     $('.solo', row).onclick = () => { set.solo[k] = !set.solo[k]; refreshStems(); };
@@ -1822,21 +1883,24 @@ async function renderPlayer(id){
     exportFile(song, g, set.semis, set.tempo, fileName(T.stems[b.dataset.k]));
   });
 
+  { const mv = $('#mVol'); setRangeFill(mv); mv.oninput = () => { set.master = +mv.value / 100; setRangeFill(mv); engine.setGains(playGains(set, song.stems)); }; mv.onchange = save; }
   if (meta.local) {
+    app.querySelectorAll('.splitcard .seg button').forEach(b => b.onclick = () => { S.stemsMode = +b.dataset.n; save(); app.querySelectorAll('.splitcard .seg button').forEach(x => x.classList.toggle('on', x === b)); });
     $('#splitGo').onclick = async () => {
-      if (IOS && !window.PLAYBACK_FORCE) { toast(T.noIos); return; }
-      if (song.length / song.sr > 600) { toast(T.tooLong); return; }
-      if (!('gpu' in navigator)) toast(T.noGpu);
+      const pi = $('#passIn'); if (pi) { if (!pi.value.trim()) { pi.focus(); return; } S.pass = pi.value.trim(); save(); }
+      if (song.length / song.sr > 720) { toast(T.tooLong); return; }
       engine.pause();
       const modal = $('#modal'), bar = $('#mBar i'), cancel = $('#mCancel'); let stop = false;
-      $('#mTitle').textContent = T.dlModel; $('#mName').textContent = song.title; bar.style.width = '0%'; $('#mGo').hidden = true;
+      $('#mTitle').textContent = T.uploading; $('#mName').textContent = song.title; bar.style.width = '0%'; $('#mGo').hidden = true;
       cancel.textContent = T.cancel; modal.hidden = false; cancel.onclick = () => { stop = true; modal.hidden = true; };
       try {
-        const res = await splitOnDevice(song, t => { $('#mTitle').textContent = t; }, p => { bar.style.width = Math.round(p * 100) + '%'; }, () => stop);
+        const res = await serverSplit(LOCAL[id].file, song, S.stemsMode, t => { $('#mTitle').textContent = t; }, p => { bar.style.width = Math.round(p * 100) + '%'; }, () => stop);
         await saveSong(res, meta.dur); SONGS[res.id] = res; modal.hidden = true; toast(T.savedToast); location.hash = '#song-' + res.id;
       } catch(e) {
         modal.hidden = true; if (stop || (e && e.message === 'cancel')) return;
-        console.error(e); toast(/import|fetch|model|Failed/i.test(String(e && e.message)) ? T.engineLoadFail : T.splitFail);
+        if (e.message === 'auth') { S.pass = null; save(); toast(T.badPass); renderPlayer(id); return; }
+        console.error(e);
+        toast(e.message === 'too_long' ? T.tooLong : e.message === 'too_big' ? T.tooBig : e.message === 'net' ? T.netFail : T.splitFail);
       }
     };
   }
