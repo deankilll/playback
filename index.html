@@ -973,7 +973,7 @@ class PitchShifter {
 </script>
 <script>
 'use strict';
-const VERSION = '1.0.4';
+const VERSION = '1.0.5';
 
 /* ---------- all user-facing text ---------- */
 const T = {
@@ -1042,6 +1042,7 @@ const T = {
   splitting: 'מפצל…',
   noGpu: 'אין האצת גרפיקה במכשיר הזה, הפיצול יהיה איטי מאוד',
   tooLong: 'שיר ארוך מ-10 דקות, אפשר לחתוך אותו קודם',
+  noIos: 'הפיצול במכשיר לא עובד באייפון (חוסר זיכרון). אפשר במחשב',
   splitFail: 'הפיצול נכשל',
   saved: 'שמור',
   savedToast: 'השיר נשמר בספרייה',
@@ -1402,6 +1403,7 @@ async function getModel(url, onProg){
   if (cacheP) await cacheP;
   return buf.buffer;
 }
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const WIN = (window.PLAYBACK_WIN || 40), OVL = (window.PLAYBACK_OV || 1);
 async function splitOnDevice(song, onPhase, onProg, cancelled){
   onPhase(T.dlModel);
@@ -1822,6 +1824,7 @@ async function renderPlayer(id){
 
   if (meta.local) {
     $('#splitGo').onclick = async () => {
+      if (IOS && !window.PLAYBACK_FORCE) { toast(T.noIos); return; }
       if (song.length / song.sr > 600) { toast(T.tooLong); return; }
       if (!('gpu' in navigator)) toast(T.noGpu);
       engine.pause();
