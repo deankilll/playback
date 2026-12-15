@@ -149,6 +149,24 @@ input[type=range]:disabled{opacity:.35}
 .sheet .row .btn{width:100%;white-space:nowrap}
 .toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--text);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:14px;font-weight:600;z-index:30;max-width:90vw;text-align:center}
 .toast[hidden]{display:none}
+/* v1.0.8 */
+input[type=range]{height:44px}
+.presets button,.seg button{height:44px}
+.reset{height:44px;min-width:44px}
+.keysel select{height:44px}
+.item .del{width:44px;height:44px}
+.netnote{display:flex;align-items:center;justify-content:center;gap:8px;text-align:center;font-size:14px;color:var(--muted);background:var(--surface2);border-radius:12px;padding:10px 12px;margin-top:10px}
+.netnote b{color:var(--text)}
+.netnote[hidden]{display:none}
+.netnote .reset{white-space:nowrap;flex-shrink:0}
+.loopbar{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:12px}
+.loopbar button{height:44px;min-width:44px;padding:0 12px;border-radius:12px;border:1px solid var(--line);background:transparent;font-size:14px;font-weight:700;color:var(--muted);direction:ltr;font-variant-numeric:tabular-nums}
+.loopbar button.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.loopbar button.set{color:var(--text);border-color:var(--text)}
+.loopbar .grad{direction:rtl}
+.loopinfo{text-align:center;font-size:13px;color:var(--muted);margin-top:6px;min-height:18px}
+.sendst{margin-top:10px;width:100%}
+#splitGo:disabled{opacity:.45}
 </style>
 </head>
 <body>
@@ -977,7 +995,7 @@ class PitchShifter {
 </script>
 <script>
 'use strict';
-const VERSION = '1.0.7';
+const VERSION = '1.0.8';
 
 /* ---------- all user-facing text ---------- */
 const T = {
@@ -1037,7 +1055,7 @@ const T = {
   origKey: 'סולם מקורי',
   unknownKey: 'לא ידוע',
   email: 'אימייל', password: 'סיסמה', login: 'כניסה', logout: 'יציאה', loginFail: 'האימייל או הסיסמה לא נכונים',
-  st: { queued: 'בתור', downloading: 'מוריד', separating: 'מפצל', ready: 'מוכן', blocked: 'יוטיוב חסם', error: 'שגיאה', local: 'מקומי' },
+  st: { queued: 'בתור', downloading: 'מוריד', separating: 'מפצל', ready: 'מוכן', blocked: 'יוטיוב חסם', error: 'שגיאה', local: 'מקומי', pending: 'מפצל' },
   blockedHint: 'העלי קובץ MP3',
   netFail: 'אין חיבור לשרת',
   splitHere: 'פיצול לערוצים במכשיר',
@@ -1057,6 +1075,20 @@ const T = {
   volume: 'ווליום',
   splitFail: 'הפיצול נכשל',
   saved: 'שמור',
+  srvOff: 'שרת הפיצול לא עונה כרגע. נגינה, סולם, טמפו והורדה עובדים גם בלעדיו.',
+  srvChecking: 'בודק את שרת הפיצול…',
+  retry: 'נסה שוב',
+  srvDown: 'שרת הפיצול לא עונה כרגע, אפשר לנסות שוב מאוחר יותר',
+  bgSplit: 'המשך ברקע',
+  bgToast: 'הפיצול ממשיך ברקע. השיר יופיע בספרייה כשיהיה מוכן',
+  splitDone: 'הפיצול הסתיים:',
+  splitLost: 'הפיצול לא הושלם:',
+  sendStudent: 'שלח לתלמיד',
+  sendText: 'פלייבק לתרגול',
+  textCopied: 'הקובץ ירד, והטקסט להודעה הועתק',
+  loop: 'לולאה', gradual: 'האצה הדרגתית',
+  loopNeed: 'סמן A ו-B בזמן ההשמעה',
+  loopRound: 'סיבוב',
   savedToast: 'השיר נשמר בספרייה',
   engineLoadFail: 'לא הצלחתי לטעון את מנוע הפיצול. צריך אינטרנט בפעם הראשונה',
   previewNoSave: 'בתצוגה המקדימה של Claude אי אפשר לשמור MP3',
@@ -1215,9 +1247,9 @@ class Engine {
     this.srcPos = 0; this.playPos = 0; this.semis = 0; this.tempo = 1;
     this.target = {}; this.cur = {}; this.st = new SoundTouch(); this.mode = 'direct'; this.flushed = false; this.ended = false;
     this.CHUNK = 2048; this.chunk = new Float32Array(this.CHUNK * 2); this.tmp = new Float32Array(8192 * 2);
-    this.onEnd = null; this.wake = null;
+    this.onEnd = null; this.wake = null; this.loop = null; this.onLoop = null;
   }
-  setSong(song){ this.pause(); this.song = song; this.playPos = 0; this.cur = {}; this.resetPipe(); }
+  setSong(song){ this.pause(); this.song = song; this.playPos = 0; this.cur = {}; this.loop = null; this.resetPipe(); }
   ensureCtx(){
     if (this.ctx) return;
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -1303,7 +1335,15 @@ class Engine {
     const L = e.outputBuffer.getChannelData(0), R = e.outputBuffer.getChannelData(1), n = L.length;
     if (!this.playing || !this.song) { L.fill(0); R.fill(0); return; }
     if (this.tmp.length < n * 2) this.tmp = new Float32Array(n * 2);
-    const got = this.render(this.tmp, n), b = this.tmp;
+    let got = 0, guard = 0;
+    while (got < n && guard++ < 6) {
+      let want = n - got;
+      if (this.loop && this.mode === 'direct' && this.srcPos < this.loop.b) want = Math.min(want, this.loop.b - this.srcPos);
+      const g = this.render(this.tmp.subarray(got * 2), want); got += g;
+      if (this.loop && this.playPos >= this.loop.b) { this.playPos = this.loop.a; this.ended = false; this.resetPipe(); if (this.onLoop) setTimeout(this.onLoop, 0); continue; }
+      if (g < want) break;
+    }
+    const b = this.tmp;
     for (let i = 0; i < got; i++) { L[i] = b[2*i]; R[i] = b[2*i+1]; }
     for (let i = got; i < n; i++) { L[i] = 0; R[i] = 0; }
     if (this.ended) { this.pause(); this.playPos = 0; this.resetPipe(); if (this.onEnd) setTimeout(this.onEnd, 0); }
@@ -1427,37 +1467,88 @@ function xhrUpload(url, file, onProg){
     x.onerror = () => rej(new Error('net')); x.send(file);
   });
 }
+/* server health: cached for a minute */
+let SRV_OK = null, SRV_AT = 0;
+async function checkServer(force){
+  if (!force && SRV_OK !== null && Date.now() - SRV_AT < 60000) return SRV_OK;
+  const ac = new AbortController(), to = setTimeout(() => ac.abort(), 9000);
+  try { const r = await fetch(SPLIT_URL + '/health', { signal: ac.signal, cache: 'no-store' }); const j = r.ok ? await r.json() : null; SRV_OK = !!(j && j.ok); }
+  catch(e) { SRV_OK = false; }
+  clearTimeout(to); SRV_AT = Date.now(); return SRV_OK;
+}
+const splitEst = (dur, stems) => 60000 + dur * (stems === 6 ? 1800 : 1300);
+/* jobs keep running on the server; S.pending lets the app pick them up again after a reload */
+const RUNNING = {};
 async function serverSplit(file, song, stems, onPhase, onProg, cancelled){
   if (file.size > 80 * 1024 * 1024) throw new Error('too_big');
   onPhase(T.uploading);
-  const { id } = await xhrUpload(SPLIT_URL + '/split?stems=' + stems, file, p => onProg(p * 0.15));
-  onPhase(T.serverSplitting);
-  const t0 = Date.now(), est = 40000 + (song.length / song.sr) * (stems === 6 ? 700 : 450);
-  let r;
-  for (;;) {
-    if (cancelled()) throw new Error('cancel');
-    await new Promise(z => setTimeout(z, 3000));
-    onProg(0.15 + 0.75 * Math.min(0.97, (Date.now() - t0) / est));
-    try { r = await fetch(SPLIT_URL + '/result/' + encodeURIComponent(id)); }
-    catch(e) { if (Date.now() - t0 > 25 * 60000) throw new Error('net'); continue; }
-    if (r.status === 202) continue;
-    if (r.status !== 200) { let j = {}; try { j = await r.json(); } catch(e) {} throw new Error(j.error || 'failed'); }
-    break;
+  let id;
+  try { ({ id } = await xhrUpload(SPLIT_URL + '/split?stems=' + stems, file, p => onProg(p * 0.15))); }
+  catch(e) { if (/^http(404|5\d\d)$/.test(e.message) || e.message === 'net') { SRV_OK = false; SRV_AT = Date.now(); throw new Error('down'); } throw e; }
+  if (!id) throw new Error('down');
+  const dur = song.length / song.sr;
+  const job = { id, title: song.title, stems, dur, t0: Date.now(), est: splitEst(dur, stems) };
+  S.pending = (S.pending || []).concat(job); save();
+  return followJob(job, onPhase, onProg, cancelled);
+}
+function followJob(job, onPhase, onProg, cancelled){
+  const ui = { onPhase, onProg, cancelled };
+  if (!RUNNING[job.id]) RUNNING[job.id] = { ui, p: runJob(job) };
+  else RUNNING[job.id].ui = ui;
+  return RUNNING[job.id].p;
+}
+async function runJob(job){
+  const ui = () => RUNNING[job.id] && RUNNING[job.id].ui || {};
+  const phase = t => { const u = ui(); if (u.onPhase) u.onPhase(t); };
+  const prog = p => { const u = ui(); if (u.onProg) u.onProg(p); };
+  const gone = () => { S.pending = (S.pending || []).filter(x => x.id !== job.id); save(); delete RUNNING[job.id]; };
+  let lock = null;
+  try { if (navigator.wakeLock) lock = await navigator.wakeLock.request('screen'); } catch(e) {}
+  try {
+    phase(T.serverSplitting);
+    let r, fails = 0;
+    for (;;) {
+      prog(0.15 + 0.75 * Math.min(0.97, (Date.now() - job.t0) / job.est));
+      try { r = await fetch(SPLIT_URL + '/result/' + encodeURIComponent(job.id), { cache: 'no-store' }); }
+      catch(e) { r = null; }
+      if (r && r.status === 202) { fails = 0; await new Promise(z => setTimeout(z, 4000)); continue; }
+      if (!r || r.status >= 500 || r.status === 404) {
+        if (++fails > 20 && Date.now() - job.t0 > 40 * 60000) throw new Error('net');
+        await new Promise(z => setTimeout(z, 6000)); continue;
+      }
+      if (r.status !== 200) { let j = {}; try { j = await r.json(); } catch(e) {} throw new Error(j.error || 'failed'); }
+      break;
+    }
+    phase(T.downloadingStems);
+    const buf = await r.arrayBuffer(), hl = new DataView(buf).getUint32(0, true);
+    const head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, hl)));
+    let off = 4 + hl; const parts = {};
+    for (const st of head.stems) { parts[st.name] = buf.slice(off, off + st.size); off += st.size; }
+    const names = ORDER.filter(k => parts[k]), data = {}; let sr = 44100, len = 0, i = 0;
+    for (const k of names) {
+      const ab = await decodeBuf(parts[k]); parts[k] = null;
+      data[k] = toInt16(ab); sr = ab.sampleRate; len = Math.max(len, ab.length);
+      prog(0.9 + 0.1 * (++i / names.length));
+    }
+    for (const k of names) if (data[k].length < len * 2) { const a = new Int16Array(len * 2); a.set(data[k]); data[k] = a; }
+    const res = { id: 's' + Date.now().toString(36), title: job.title, key: '', bpm: 0, sr, length: len, stems: names, data };
+    await saveSong(res, job.dur); SONGS[res.id] = res;
+    gone();
+    return res;
+  } catch(e) {
+    gone(); throw e;
+  } finally {
+    if (lock) { try { lock.release(); } catch(e) {} }
   }
-  onPhase(T.downloadingStems);
-  const buf = await r.arrayBuffer(), hl = new DataView(buf).getUint32(0, true);
-  const head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, hl)));
-  let off = 4 + hl; const parts = {};
-  for (const st of head.stems) { parts[st.name] = buf.slice(off, off + st.size); off += st.size; }
-  const names = ORDER.filter(k => parts[k]), data = {}; let sr = 44100, len = 0, i = 0;
-  for (const k of names) {
-    if (cancelled()) throw new Error('cancel');
-    const ab = await decodeBuf(parts[k]); parts[k] = null;
-    data[k] = toInt16(ab); sr = ab.sampleRate; len = Math.max(len, ab.length);
-    onProg(0.9 + 0.1 * (++i / names.length));
+}
+/* pick up jobs that were running when the app was closed */
+function resumePending(){
+  for (const job of (S.pending || [])) {
+    if (RUNNING[job.id]) continue;
+    if (Date.now() - job.t0 > 24 * 3600000) { S.pending = S.pending.filter(x => x.id !== job.id); save(); continue; }
+    followJob(job).then(res => { toast(T.splitDone + ' ' + res.title); if ($('#lib')) loadSaved().then(paintLib); })
+      .catch(e => { if (e && e.message !== 'cancel') toast(T.splitLost + ' ' + job.title); if ($('#lib')) paintLib(); });
   }
-  for (const k of names) if (data[k].length < len * 2) { const a = new Int16Array(len * 2); a.set(data[k]); data[k] = a; }
-  return { id: 's' + Date.now().toString(36), title: song.title, key: '', bpm: 0, sr, length: len, stems: names, data };
 }
 const WIN = (window.PLAYBACK_WIN || 40), OVL = (window.PLAYBACK_OV || 1);
 async function splitOnDevice(song, onPhase, onProg, cancelled){
@@ -1591,7 +1682,8 @@ function bindTheme(){
 let pollT = 0, blockedId = null;
 function libItems(){
   const srv = ONLINE ? SRV.map(v => songMeta(v.id)) : S.queue.map(q => songMeta(q.id));
-  return [songMeta('demo'), ...Object.keys(LOCAL).map(songMeta), ...SAVED.map(x => songMeta(x.id)), ...srv];
+  const pend = (S.pending || []).map(j => ({ id: 'job-' + j.id, title: j.title, stems: stemList(j.stems), ready: false, pending: true }));
+  return [songMeta('demo'), ...pend, ...Object.keys(LOCAL).map(songMeta), ...SAVED.map(x => songMeta(x.id)), ...srv];
 }
 function renderLogin(){
   cancelAnimationFrame(raf); engine.pause(); clearInterval(pollT);
@@ -1613,7 +1705,7 @@ function renderLogin(){
 }
 function renderHome(){
   cancelAnimationFrame(raf);
-  engine.pause();
+  engine.pause(); engine.loop = null; engine.onLoop = null;
   clearInterval(pollT);
   loadSaved().then(paintLib);
   app.innerHTML = `<div class="wrap">
@@ -1669,7 +1761,7 @@ function paintLib(){
 }
 function itemHTML(m){
   const thumb = m.videoId ? `<img alt="" src="https://i.ytimg.com/vi/${esc(m.videoId)}/mqdefault.jpg">` : I.note;
-  const st = m.local ? 'local' : m.saved ? 'saved' : m.srv ? m.status : m.ready ? 'ready' : 'waiting';
+  const st = m.pending ? 'pending' : m.local ? 'local' : m.saved ? 'saved' : m.srv ? m.status : m.ready ? 'ready' : 'waiting';
   const chipTxt = st === 'waiting' ? T.waiting : (st === 'saved' ? T.saved : T.st[st]) || st;
   const chipCls = st === 'ready' || st === 'saved' ? 'ok' : st === 'local' ? 'loc' : st === 'error' || st === 'blocked' ? 'err' : 'wait';
   const ch = m.stems.length > 1 ? m.stems.length + ' ' + T.channels : '';
@@ -1678,7 +1770,7 @@ function itemHTML(m){
     <div class="thumb">${thumb}</div>
     <div class="info"><div class="title" dir="auto">${esc(m.title)}</div>
       <div class="meta"><span class="chip ${chipCls}">${chipTxt}</span><span class="txt">${parts.map(x => '<bdi>' + esc(x) + '</bdi>').join(' · ')}</span></div></div>
-    ${m.id !== 'demo' ? `<button class="del" aria-label="${T.del}">${I.trash}</button>` : ''}
+    ${m.id !== 'demo' && !m.pending ? `<button class="del" aria-label="${T.del}">${I.trash}</button>` : ''}
   </div>`;
 }
 
@@ -1708,6 +1800,13 @@ async function renderPlayer(id){
         <div class="card transport">
           <input type="range" id="seek" min="0" max="${dur.toFixed(2)}" step="0.05" value="${engine.time.toFixed(2)}" aria-label="seek">
           <div class="times"><span id="tCur">0:00</span><span id="tDur">${fmtTime(dur)}</span></div>
+          <div class="loopbar">
+            <button id="lpA" aria-label="A">A</button>
+            <button id="lpB" aria-label="B">B</button>
+            <button id="lpOn" aria-pressed="false">${T.loop}</button>
+            <button id="lpGrad" class="grad" aria-pressed="false">${T.gradual}</button>
+          </div>
+          <div class="loopinfo" id="lpInfo"></div>
           <div class="tbtns">
             <button class="skip" id="rew" aria-label="-5">${I.rew}<span>5</span></button>
             <button class="play" id="playBtn" aria-label="${T.play}">${I.play}</button>
@@ -1757,6 +1856,7 @@ async function renderPlayer(id){
           <h2>${T.download}</h2>
           <button class="btn primary" id="dlMix">${I.dl}<span>${T.downloadMix}</span></button>
           <div class="what" id="dlWhat"></div>
+          <button class="btn sendst" id="sendSt">${T.sendStudent}</button>
           ${song.stems.length > 1 ? `<div class="sep">${T.eachStem}</div>
           <div class="stemdl${song.stems.length % 3 === 0 ? ' six' : ''}">${song.stems.map(k => `<button data-k="${k}" style="--sc:var(--c-${k})"><i></i>${T.stems[k]}</button>`).join('')}</div>` : ''}
         </div>
@@ -1767,6 +1867,7 @@ async function renderPlayer(id){
             <button data-n="6" class="${S.stemsMode === 6 ? 'on' : ''}">${T.stems6}</button>
           </div>
           <button class="btn primary" id="splitGo">${T.splitServer}</button>
+          <div class="netnote" id="srvNote" hidden><span id="srvTxt"></span><button class="reset" id="srvRetry" hidden>${T.retry}</button></div>
         </div>` : ''}
       </div>
     </div>
@@ -1877,6 +1978,39 @@ async function renderPlayer(id){
   function refreshWhat(){ $('#dlWhat').textContent = [mixName(), ...suffix().map(x => x.replace(/([+-]\d+)/, '\u2066$1\u2069'))].join(' · '); }
   const fileName = label => [song.title, label, ...suffix()].join(' - ').replace(/[^\p{L}\p{N} ._+\-]/gu, '').replace(/\s+/g, ' ').trim() + '.mp3';
   $('#dlMix').onclick = () => exportFile(song, gainsOf(set, song.stems), set.semis, set.tempo, fileName(mixName()));
+  $('#sendSt').onclick = () => {
+    const bk = set.key || song.key || '';
+    const bits = [song.title];
+    if (bk) bits.push(T.key + ' ' + (set.semis ? transposeKey(bk, set.semis) : bk));
+    else if (set.semis) bits.push(T.toneName + ' ' + fmtSemis(set.semis));
+    bits.push(T.tempo + ' ' + (song.bpm ? Math.round(song.bpm * set.tempo) + ' BPM' : Math.round(set.tempo * 100) + '%'));
+    exportFile(song, gainsOf(set, song.stems), set.semis, set.tempo, fileName(mixName()), T.sendText + ': ' + bits.join(' · '));
+  };
+
+  // A-B loop with gradual tempo
+  let lpOn = false, lpGrad = false, lpRound = 0;
+  const lpA = $('#lpA'), lpB = $('#lpB'), lpBtn = $('#lpOn'), lpG = $('#lpGrad');
+  const refreshLoop = () => {
+    lpA.textContent = set.loopA != null ? 'A ' + fmtTime(set.loopA) : 'A';
+    lpB.textContent = set.loopB != null ? 'B ' + fmtTime(set.loopB) : 'B';
+    lpA.classList.toggle('set', set.loopA != null); lpB.classList.toggle('set', set.loopB != null);
+    lpBtn.classList.toggle('on', lpOn); lpBtn.setAttribute('aria-pressed', lpOn);
+    lpG.classList.toggle('on', lpGrad); lpG.setAttribute('aria-pressed', lpGrad);
+    engine.loop = lpOn ? { a: Math.round(set.loopA * song.sr), b: Math.round(set.loopB * song.sr) } : null;
+    $('#lpInfo').textContent = lpOn ? (lpGrad ? T.loopRound + ' ' + (lpRound + 1) + ' · ' + Math.round(set.tempo * 100) + '%' : fmtTime(set.loopA) + '–' + fmtTime(set.loopB)) : '';
+  };
+  const okLoop = () => set.loopA != null && set.loopB != null && set.loopB - set.loopA >= 0.5;
+  lpA.onclick = () => { set.loopA = Math.round(engine.time * 10) / 10; if (set.loopB != null && set.loopB - set.loopA < 0.5) set.loopB = null; if (!okLoop()) lpOn = false; refreshLoop(); save(); };
+  lpB.onclick = () => { const t = Math.round(engine.time * 10) / 10; if (set.loopA == null || t - set.loopA < 0.5) { toast(T.loopNeed); return; } set.loopB = t; refreshLoop(); save(); };
+  lpBtn.onclick = () => {
+    if (!lpOn && !okLoop()) { toast(T.loopNeed); return; }
+    lpOn = !lpOn; lpRound = 0;
+    if (lpOn) { if (lpGrad && set.tempo >= 1) setTempo(70); if (engine.time < set.loopA || engine.time >= set.loopB) engine.seek(set.loopA); }
+    refreshLoop();
+  };
+  lpG.onclick = () => { lpGrad = !lpGrad; lpRound = 0; if (lpGrad && lpOn && set.tempo >= 1) setTempo(70); refreshLoop(); };
+  engine.onLoop = () => { lpRound++; if (lpGrad && set.tempo < 1) setTempo(set.tempo * 100 + 5); refreshLoop(); };
+  refreshLoop();
   app.querySelectorAll('.stemdl button').forEach(b => b.onclick = () => {
     const g = {}; song.stems.forEach(k => g[k] = k === b.dataset.k ? 1 : 0);
     exportFile(song, g, set.semis, set.tempo, fileName(T.stems[b.dataset.k]));
@@ -1885,19 +2019,38 @@ async function renderPlayer(id){
   { const mv = $('#mVol'); setRangeFill(mv); mv.oninput = () => { set.master = +mv.value / 100; setRangeFill(mv); engine.setGains(playGains(set, song.stems)); }; mv.onchange = save; }
   if (meta.local) {
     app.querySelectorAll('.splitcard .seg button').forEach(b => b.onclick = () => { S.stemsMode = +b.dataset.n; save(); app.querySelectorAll('.splitcard .seg button').forEach(x => x.classList.toggle('on', x === b)); });
+    var paintSrv = ok => {
+      const n = $('#srvNote'), go = $('#splitGo'); if (!n || !go) return;
+      n.hidden = ok === true; go.disabled = ok === false;
+      $('#srvTxt').textContent = ok === null ? T.srvChecking : T.srvOff;
+      $('#srvRetry').hidden = ok !== false;
+    };
+    $('#srvRetry').onclick = async () => { paintSrv(null); paintSrv(await checkServer(true)); };
+    if (SRV_OK === null || Date.now() - SRV_AT >= 60000) paintSrv(null);
+    checkServer().then(paintSrv);
     $('#splitGo').onclick = async () => {
-      if (song.length / song.sr > 720) { toast(T.tooLong); return; }
+      if (song.length / song.sr > 600) { toast(T.tooLong); return; }
+      if (!(await checkServer())) { paintSrv(false); toast(T.srvDown); return; }
       engine.pause();
       const modal = $('#modal'), bar = $('#mBar i'), cancel = $('#mCancel'); let stop = false;
       $('#mTitle').textContent = T.uploading; $('#mName').textContent = song.title; bar.style.width = '0%'; $('#mGo').hidden = true;
+      let bg = false;
       cancel.textContent = T.cancel; modal.hidden = false; cancel.onclick = () => { stop = true; modal.hidden = true; };
+      const onPhase = t => {
+        if (bg) return;
+        $('#mTitle').textContent = t;
+        if (t === T.serverSplitting) { cancel.textContent = T.bgSplit; cancel.onclick = () => { bg = true; modal.hidden = true; toast(T.bgToast); location.hash = ''; }; }
+      };
       try {
-        const res = await serverSplit(LOCAL[id].file, song, S.stemsMode, t => { $('#mTitle').textContent = t; }, p => { bar.style.width = Math.round(p * 100) + '%'; }, () => stop);
-        await saveSong(res, meta.dur); SONGS[res.id] = res; modal.hidden = true; toast(T.savedToast); location.hash = '#song-' + res.id;
+        const res = await serverSplit(LOCAL[id].file, song, S.stemsMode, onPhase, p => { if (!bg) bar.style.width = Math.round(p * 100) + '%'; }, () => stop);
+        if (bg) { toast(T.splitDone + ' ' + res.title); if ($('#lib')) paintLib(); return; }
+        modal.hidden = true; toast(T.savedToast); location.hash = '#song-' + res.id;
       } catch(e) {
-        modal.hidden = true; if (stop || (e && e.message === 'cancel')) return;
+        if (!bg) modal.hidden = true; if (stop || (e && e.message === 'cancel')) return;
         console.error(e);
-        toast(e.message === 'limit_ip' ? T.limitIp : e.message === 'limit_day' ? T.limitDay : e.message === 'too_long' ? T.tooLong : e.message === 'too_big' ? T.tooBig : e.message === 'net' ? T.netFail : T.splitFail);
+        if (bg) { toast(T.splitLost + ' ' + song.title); if ($('#lib')) paintLib(); return; }
+        if (e.message === 'down') paintSrv(false);
+        toast(e.message === 'limit_ip' ? T.limitIp : e.message === 'limit_day' ? T.limitDay : e.message === 'too_long' ? T.tooLong : e.message === 'too_big' ? T.tooBig : e.message === 'down' ? T.srvDown : e.message === 'net' ? T.netFail : T.splitFail);
       }
     };
   }
@@ -1906,7 +2059,7 @@ async function renderPlayer(id){
 
 /* export flow: render, then a fresh tap to save/share (iOS needs a direct tap for sharing) */
 let exportJob = null;
-async function exportFile(song, gains, semis, tempo, name){
+async function exportFile(song, gains, semis, tempo, name, text){
   if (exportJob) return;
   const job = exportJob = { cancelled: false, blob: null };
   const modal = $('#modal'), bar = $('#mBar i'), go = $('#mGo'), cancel = $('#mCancel');
@@ -1920,19 +2073,20 @@ async function exportFile(song, gains, semis, tempo, name){
     job.blob = blob;
     $('#mTitle').textContent = T.readyFile;
     go.innerHTML = I.dl + '<span>' + T.saveShare + '</span>'; go.hidden = false; cancel.textContent = T.close;
-    go.onclick = async () => { await deliver(blob, name); close(); };
+    go.onclick = async () => { await deliver(blob, name, text); close(); };
   } catch (e) {
     console.error(e); close(); toast(T.exportFail);
   }
 }
-async function deliver(blob, name){
+async function deliver(blob, name, text){
   if (window.top !== window.self) { toast(T.previewNoSave); return; }
   const file = new File([blob], name, { type: 'audio/mpeg' });
   if (matchMedia('(pointer: coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+    try { await navigator.share(text ? { files: [file], text } : { files: [file] }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
   }
   const url = URL.createObjectURL(blob), a = document.createElement('a');
   a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  if (text) { try { await navigator.clipboard.writeText(text); toast(T.textCopied); } catch(e) {} }
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
@@ -1944,6 +2098,7 @@ function route(){
 }
 window.addEventListener('hashchange', route);
 route();
+resumePending();
 </script>
 </body>
 </html>

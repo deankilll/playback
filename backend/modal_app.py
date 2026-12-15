@@ -3,8 +3,15 @@
 Open to anyone (no password). Credits are protected by daily caps:
 PER_IP_DAY splits per device/network and DAY_TOTAL splits for everyone.
 
+v1.0.8: the split runs on CPU by default. Modal refuses GPU functions on an
+account with no payment method ("Please add a payment method to use T4 GPU
+functions"), so the GPU version never deployed. Set USE_GPU = True only after
+a payment method is added to the Modal account.
+
+GET  /health            -> {"ok": true, "version": "...", "gpu": false}
+
 POST /split?stems=4|6   body: the audio file
-  -> {"id": "<job id>"}; the split runs on a T4 GPU in the background.
+  -> {"id": "<job id>"}; the split runs in the background (CPU, or T4 GPU).
   -> 429 {"error": "limit_ip" | "limit_day"} when a cap is reached
 GET  /result/<id>
   -> 202 {"state": "running"} while working
@@ -28,17 +35,24 @@ import modal
 app = modal.App("playback")
 
 MODELS = {4: "htdemucs", 6: "htdemucs_6s"}
-MAX_SECONDS = 12 * 60
+VERSION = "1.0.8"
+USE_GPU = False          # True needs a payment method on the Modal account
+MAX_SECONDS = 10 * 60
 MAX_BYTES = 80 * 1024 * 1024
 PER_IP_DAY = 5
-DAY_TOTAL = 40
+DAY_TOTAL = 15
 
-gpu_image = (
-    modal.Image.debian_slim(python_version="3.11")
-    .apt_install("ffmpeg")
-    .pip_install("torch==2.5.1", "torchaudio==2.5.1", "demucs==4.0.1", "soundfile", "numpy<2")
+_base = modal.Image.debian_slim(python_version="3.11").apt_install("ffmpeg")
+if USE_GPU:
+    _base = _base.pip_install("torch==2.5.1", "torchaudio==2.5.1")
+else:
+    # CPU-only torch: a much smaller image, so a cold start is faster.
+    _base = _base.pip_install("torch==2.5.1", "torchaudio==2.5.1", index_url="https://download.pytorch.org/whl/cpu")
+split_image = (
+    _base.pip_install("demucs==4.0.1", "soundfile", "numpy<2")
     .run_commands("python -c \"from demucs.pretrained import get_model; get_model('htdemucs'); get_model('htdemucs_6s')\"")
 )
+SPLIT_RES = {"gpu": "T4"} if USE_GPU else {"cpu": 8.0, "memory": 8192}
 web_image = modal.Image.debian_slim(python_version="3.11").pip_install("fastapi[standard]")
 limits = modal.Dict.from_name("playback-limits", create_if_missing=True)
 
@@ -47,7 +61,7 @@ class SplitError(Exception):
     pass
 
 
-@app.function(image=gpu_image, gpu="T4", timeout=20 * 60)
+@app.function(image=split_image, timeout=25 * 60, **SPLIT_RES)
 def split(audio: bytes, stems: int) -> dict:
     with tempfile.TemporaryDirectory() as d:
         src = os.path.join(d, "song")
@@ -62,7 +76,7 @@ def split(audio: bytes, stems: int) -> dict:
         if dur > MAX_SECONDS:
             raise SplitError("too_long")
         out = os.path.join(d, "out")
-        r = subprocess.run(["python", "-m", "demucs", "-n", MODELS[stems], "--mp3", "--mp3-bitrate", "192",
+        r = subprocess.run(["python", "-m", "demucs", "-n", MODELS[stems], "-d", "cuda" if USE_GPU else "cpu", "--mp3", "--mp3-bitrate", "192",
                             "-o", out, "--filename", "{stem}.{ext}", wav], capture_output=True, text=True)
         if r.returncode:
             print(r.stderr[-3000:])
@@ -87,7 +101,7 @@ def web():
         return fwd.split(",")[0].strip() or (req.client.host if req.client else "?")
 
     async def take_slot(req: Request):
-        day = datetime.datetime.utcnow().strftime("%Y-%m-%d")
+        day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
         k_day, k_ip = "d:" + day, "i:" + day + ":" + client_ip(req)
         n_day = await limits.get.aio(k_day, 0)
         n_ip = await limits.get.aio(k_ip, 0)
@@ -98,6 +112,10 @@ def web():
         await limits.put.aio(k_day, n_day + 1)
         await limits.put.aio(k_ip, n_ip + 1)
         return None
+
+    @api.get("/health")
+    async def health():
+        return {"ok": True, "version": VERSION, "gpu": USE_GPU, "max_seconds": MAX_SECONDS}
 
     @api.post("/split")
     async def start(req: Request, stems: int = 4):
