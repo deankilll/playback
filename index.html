@@ -167,6 +167,7 @@ input[type=range]{height:44px}
 .loopinfo{text-align:center;font-size:13px;color:var(--muted);margin-top:6px;min-height:18px}
 .sendst{margin-top:10px;width:100%}
 #splitGo:disabled{opacity:.45}
+.btn[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -995,7 +996,7 @@ class PitchShifter {
 </script>
 <script>
 'use strict';
-const VERSION = '1.0.8';
+const VERSION = '1.0.9';
 
 /* ---------- all user-facing text ---------- */
 const T = {
@@ -1089,6 +1090,7 @@ const T = {
   loop: 'לולאה', gradual: 'האצה הדרגתית',
   loopNeed: 'סמן A ו-B בזמן ההשמעה',
   loopRound: 'סיבוב',
+  play: 'נגן', pause: 'השהה',
   savedToast: 'השיר נשמר בספרייה',
   engineLoadFail: 'לא הצלחתי לטעון את מנוע הפיצול. צריך אינטרנט בפעם הראשונה',
   previewNoSave: 'בתצוגה המקדימה של Claude אי אפשר לשמור MP3',
