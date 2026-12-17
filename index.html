@@ -168,6 +168,25 @@ input[type=range]{height:44px}
 .sendst{margin-top:10px;width:100%}
 #splitGo:disabled{opacity:.45}
 .btn[hidden]{display:none}
+/* v1.1.0 waveform, drop zone, split dialog */
+.wave{position:relative;height:96px;border-radius:14px;background:var(--surface2);overflow:hidden;direction:ltr;touch-action:none;cursor:pointer;outline:none;user-select:none;-webkit-user-select:none}
+.wave:focus-visible{box-shadow:0 0 0 2px var(--accent)}
+.wave canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.card.drop{position:relative}
+.card.drop.over{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--surface))}
+.card.drop .dh{text-align:center;color:var(--muted);font-size:13px;margin-top:8px}
+.card.drop.over .upl{border-color:var(--accent)}
+.opts{display:flex;flex-direction:column;gap:8px;margin:14px 0 6px;text-align:start}
+.opt{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 14px;border-radius:14px;border:1px solid var(--line);background:transparent;color:var(--text);font-size:16px;font-weight:700;width:100%}
+.opt i{width:10px;height:10px;border-radius:50%;background:var(--sc);flex-shrink:0}
+.opt b{flex:1;text-align:start}
+.opt em{font-style:normal;font-size:12px;font-weight:600;color:var(--muted)}
+.opt .ck{width:24px;height:24px;border-radius:8px;border:2px solid var(--line);display:grid;place-items:center;flex-shrink:0;color:transparent;font-size:15px;line-height:1}
+.opt[aria-checked=true]{border-color:var(--sc);background:color-mix(in srgb,var(--sc) 12%,transparent)}
+.opt[aria-checked=true] .ck{background:var(--sc);border-color:var(--sc);color:#fff}
+.opt.lock{opacity:.8;cursor:default}
+.sheet .note{font-size:13px;color:var(--muted);margin-top:8px}
+.sheet .tip{font-size:13px;color:var(--text);background:var(--surface2);border-radius:12px;padding:10px 12px;margin-top:10px}
 </style>
 </head>
 <body>
@@ -180,6 +199,18 @@ input[type=range]{height:44px}
     <div class="row">
       <button class="btn" id="mCancel"></button>
       <button class="btn primary" id="mGo" hidden></button>
+    </div>
+  </div>
+</div>
+<div class="modal" id="splitDlg" hidden>
+  <div class="sheet">
+    <h3 id="sdTitle"></h3>
+    <div class="opts" id="sdOpts" role="group"></div>
+    <div class="note" id="sdNote"></div>
+    <div class="tip" id="sdTip"></div>
+    <div class="row">
+      <button class="btn" id="sdCancel"></button>
+      <button class="btn primary" id="sdGo"></button>
     </div>
   </div>
 </div>
@@ -996,15 +1027,21 @@ class PitchShifter {
 </script>
 <script>
 'use strict';
-const VERSION = '1.0.9';
+const VERSION = '1.1.0';
 
 /* ---------- all user-facing text ---------- */
 const T = {
   app: 'פלייבק',
   linkPh: 'לינק מיוטיוב',
   split: 'פיצול',
-  stems4: '4 ערוצים',
-  stems6: '6 ערוצים',
+  splitWhich: 'לאילו ערוצים לפצל?',
+  splitKeepNote: 'ערוץ שלא סימנת יתמזג לתוך "אחר"',
+  splitInstr: 'שיר בלי שירה, למשל עם חליל או כינור? בטל את "קול" כדי שהכלי לא ייחשב קול אנושי.',
+  otherLocked: 'תמיד פעיל',
+  dropHere: 'אפשר גם לגרור לכאן קובץ שיר',
+  dropRelease: 'עזוב כאן כדי לפתוח',
+  dropNotAudio: 'זה לא קובץ שמע',
+  waveLabel: 'גל קול, לחיצה או גרירה למעבר בשיר',
   library: 'הספרייה',
   badLink: 'זה לא לינק של יוטיוב',
   dupLink: 'הלינק הזה כבר ברשימה',
@@ -1049,6 +1086,7 @@ const T = {
   decodeFail: 'אי אפשר לקרוא את הקובץ הזה',
   tooBig: 'הקובץ גדול מ-50MB',
   splitSong: 'פיצול לערוצים',
+  splitBtn: 'פיצול',
   splitNeedServer: 'פיצול דורש חיבור לשרת',
   sending: 'שולח לשרת…',
   sent: 'נשלח לפיצול',
@@ -1478,10 +1516,32 @@ async function checkServer(force){
   catch(e) { SRV_OK = false; }
   clearTimeout(to); SRV_AT = Date.now(); return SRV_OK;
 }
+/* which channels to split into: "other" is always on, anything left off is mixed into "other" */
+const PICK = ['vocals','drums','bass','guitar','piano'];
+function askStems(){
+  return new Promise(res => {
+    const dlg = $('#splitDlg'), box = $('#sdOpts');
+    let on = (S.splitKeep || ['vocals','drums','bass']).filter(k => PICK.includes(k));
+    $('#sdTitle').textContent = T.splitWhich; $('#sdNote').textContent = T.splitKeepNote; $('#sdTip').textContent = T.splitInstr;
+    $('#sdCancel').textContent = T.cancel; $('#sdGo').textContent = T.splitBtn;
+    const paint = () => {
+      box.innerHTML = PICK.map(k => `<button class="opt" role="checkbox" data-k="${k}" aria-checked="${on.includes(k)}" style="--sc:var(--c-${k})"><i></i><b>${T.stems[k]}</b><span class="ck">✓</span></button>`).join('')
+        + `<button class="opt lock" role="checkbox" aria-checked="true" aria-disabled="true" style="--sc:var(--c-other)"><i></i><b>${T.stems.other}</b><em>${T.otherLocked}</em><span class="ck">✓</span></button>`;
+      box.querySelectorAll('.opt[data-k]').forEach(b => b.onclick = () => { const k = b.dataset.k; on = on.includes(k) ? on.filter(x => x !== k) : on.concat(k); paint(); });
+      $('#sdGo').disabled = !on.length;
+    };
+    const done = v => { dlg.hidden = true; res(v); };
+    $('#sdCancel').onclick = () => done(null);
+    $('#sdGo').onclick = () => { const keep = PICK.filter(k => on.includes(k)); S.splitKeep = keep; save(); done(keep); };
+    paint(); dlg.hidden = false;
+  });
+}
+const modelFor = keep => keep.includes('guitar') || keep.includes('piano') ? 6 : 4;
 const splitEst = (dur, stems) => 60000 + dur * (stems === 6 ? 1800 : 1300);
 /* jobs keep running on the server; S.pending lets the app pick them up again after a reload */
 const RUNNING = {};
-async function serverSplit(file, song, stems, onPhase, onProg, cancelled){
+async function serverSplit(file, song, keep, onPhase, onProg, cancelled){
+  const stems = modelFor(keep);
   if (file.size > 80 * 1024 * 1024) throw new Error('too_big');
   onPhase(T.uploading);
   let id;
@@ -1489,7 +1549,7 @@ async function serverSplit(file, song, stems, onPhase, onProg, cancelled){
   catch(e) { if (/^http(404|5\d\d)$/.test(e.message) || e.message === 'net') { SRV_OK = false; SRV_AT = Date.now(); throw new Error('down'); } throw e; }
   if (!id) throw new Error('down');
   const dur = song.length / song.sr;
-  const job = { id, title: song.title, stems, dur, t0: Date.now(), est: splitEst(dur, stems) };
+  const job = { id, title: song.title, stems, keep: keep.concat('other'), dur, t0: Date.now(), est: splitEst(dur, stems) };
   S.pending = (S.pending || []).concat(job); save();
   return followJob(job, onPhase, onProg, cancelled);
 }
@@ -1533,7 +1593,18 @@ async function runJob(job){
       prog(0.9 + 0.1 * (++i / names.length));
     }
     for (const k of names) if (data[k].length < len * 2) { const a = new Int16Array(len * 2); a.set(data[k]); data[k] = a; }
-    const res = { id: 's' + Date.now().toString(36), title: job.title, key: '', bpm: 0, sr, length: len, stems: names, data };
+    /* channels the user did not pick are folded into "other" */
+    let outNames = names;
+    if (job.keep) {
+      outNames = names.filter(k => job.keep.includes(k));
+      for (const k of names) {
+        if (outNames.includes(k)) continue;
+        const o = data.other, d = data[k];
+        for (let q = 0; q < o.length; q++) { const v = o[q] + d[q]; o[q] = v > 32767 ? 32767 : v < -32768 ? -32768 : v; }
+        delete data[k];
+      }
+    }
+    const res = { id: 's' + Date.now().toString(36), title: job.title, key: '', bpm: 0, sr, length: len, stems: outNames, data };
     await saveSong(res, job.dur); SONGS[res.id] = res;
     gone();
     return res;
@@ -1651,6 +1722,41 @@ async function loadServerSong(m, onProg){
   for (const k of names) if (data[k].length < len * 2) { const a = new Int16Array(len * 2); a.set(data[k]); data[k] = a; }
   return { id: m.id, title: m.title, key: m.key || '', bpm: m.bpm || 0, sr, length: len, stems: names, data };
 }
+function songPeaks(song, n){
+  const ks = song.stems, len = song.length, out = new Float32Array(n);
+  for (let b = 0; b < n; b++) {
+    const f0 = Math.floor(b / n * len), f1 = Math.max(f0 + 1, Math.floor((b + 1) / n * len)), st = Math.max(1, Math.floor((f1 - f0) / 48));
+    let m = 0;
+    for (let f = f0; f < f1; f += st) {
+      let l = 0, r = 0;
+      for (let q = 0; q < ks.length; q++) { const d = song.data[ks[q]]; l += d[2 * f]; r += d[2 * f + 1]; }
+      const v = Math.max(Math.abs(l), Math.abs(r)); if (v > m) m = v;
+    }
+    out[b] = m;
+  }
+  let mx = 0; for (let b = 0; b < n; b++) if (out[b] > mx) mx = out[b];
+  if (mx > 0) for (let b = 0; b < n; b++) out[b] = Math.pow(out[b] / mx, 0.7);
+  return out;
+}
+let dropBound = false;
+function bindDrop(){
+  if (dropBound) return; dropBound = true;
+  const isFiles = e => e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') >= 0;
+  const card = () => $('#dropCard'), hint = () => $('#dropHint');
+  const mark = on => { const c = card(); if (!c) return; c.classList.toggle('over', on); const h = hint(); if (h) h.textContent = on ? T.dropRelease : T.dropHere; };
+  let depth = 0;
+  window.addEventListener('dragenter', e => { if (!isFiles(e)) return; e.preventDefault(); depth++; mark(true); });
+  window.addEventListener('dragover', e => { if (!isFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+  window.addEventListener('dragleave', e => { if (!isFiles(e)) return; if (--depth <= 0) { depth = 0; mark(false); } });
+  window.addEventListener('drop', e => {
+    if (!isFiles(e)) return;
+    e.preventDefault(); depth = 0; mark(false);
+    if (!card()) return; /* only the library screen takes files */
+    const f = Array.prototype.find.call(e.dataTransfer.files || [], x => /^audio\//.test(x.type) || /\.(mp3|m4a|wav|flac|ogg|aac|opus|wma|aiff?)$/i.test(x.name));
+    if (!f) { toast(T.dropNotAudio); return; }
+    openFile(f);
+  });
+}
 async function openFile(file){
   if (!file) return;
   app.innerHTML = `<div class="wrap">${header(`<span class="t">${T.app}</span>`)}<div class="loading">${T.decoding}</div></div>`; bindTheme();
@@ -1684,7 +1790,7 @@ function bindTheme(){
 let pollT = 0, blockedId = null;
 function libItems(){
   const srv = ONLINE ? SRV.map(v => songMeta(v.id)) : S.queue.map(q => songMeta(q.id));
-  const pend = (S.pending || []).map(j => ({ id: 'job-' + j.id, title: j.title, stems: stemList(j.stems), ready: false, pending: true }));
+  const pend = (S.pending || []).map(j => ({ id: 'job-' + j.id, title: j.title, stems: j.keep ? ORDER.filter(k => j.keep.includes(k)) : stemList(j.stems), ready: false, pending: true }));
   return [songMeta('demo'), ...pend, ...Object.keys(LOCAL).map(songMeta), ...SAVED.map(x => songMeta(x.id)), ...srv];
 }
 function renderLogin(){
@@ -1712,8 +1818,9 @@ function renderHome(){
   loadSaved().then(paintLib);
   app.innerHTML = `<div class="wrap">
     ${header(`<span class="t">${T.app}</span><span class="ver">v${VERSION}</span>`)}
-    <div class="card">
+    <div class="card drop" id="dropCard">
       <button class="btn upl" id="uplBtn">${I.up}<span>${T.upload}</span></button>
+      <div class="dh" id="dropHint">${T.dropHere}</div>
       <input type="file" id="fileIn" accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg,.aac" hidden>
       <input type="file" id="blkIn" accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg,.aac" hidden>
     </div>
@@ -1726,6 +1833,7 @@ function renderHome(){
   bindTheme();
   $('#uplBtn').onclick = () => $('#fileIn').click();
   $('#fileIn').onchange = e => { const f = e.target.files[0]; e.target.value = ''; openFile(f); };
+  bindDrop();
   $('#blkIn').onchange = async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f || !blockedId) return;
     try { toast(T.sending); await sendForSplit(f, null, blockedId); toast(T.sent); await listSongs(); paintLib(); poll(); }
@@ -1800,7 +1908,7 @@ async function renderPlayer(id){
     <div class="pgrid">
       <div>
         <div class="card transport">
-          <input type="range" id="seek" min="0" max="${dur.toFixed(2)}" step="0.05" value="${engine.time.toFixed(2)}" aria-label="seek">
+          <div class="wave" id="wave" role="slider" tabindex="0" aria-label="${T.waveLabel}" aria-valuemin="0" aria-valuemax="${Math.round(dur)}" aria-valuenow="0"><canvas id="waveCv"></canvas></div>
           <div class="times"><span id="tCur">0:00</span><span id="tDur">${fmtTime(dur)}</span></div>
           <div class="loopbar">
             <button id="lpA" aria-label="A">A</button>
@@ -1864,11 +1972,7 @@ async function renderPlayer(id){
         </div>
         ${meta.local ? `<div class="card splitcard">
           <h2>${T.splitSong}</h2>
-          <div class="seg" role="radiogroup">
-            <button data-n="4" class="${S.stemsMode === 4 ? 'on' : ''}">${T.stems4}</button>
-            <button data-n="6" class="${S.stemsMode === 6 ? 'on' : ''}">${T.stems6}</button>
-          </div>
-          <button class="btn primary" id="splitGo">${T.splitServer}</button>
+          <button class="btn primary" id="splitGo">${T.splitBtn}</button>
           <div class="netnote" id="srvNote" hidden><span id="srvTxt"></span><button class="reset" id="srvRetry" hidden>${T.retry}</button></div>
         </div>` : ''}
       </div>
@@ -1878,17 +1982,54 @@ async function renderPlayer(id){
   bindTheme();
   $('#backBtn').onclick = () => { location.hash = ''; };
 
-  const seek = $('#seek'), playBtn = $('#playBtn');
-  let dragging = false;
+  const playBtn = $('#playBtn');
+  let dragging = false, dragT = 0;
   const setPlayIcon = () => { playBtn.innerHTML = engine.playing ? I.pause : I.play; playBtn.setAttribute('aria-label', engine.playing ? T.pause : T.play); };
   engine.onEnd = () => { setPlayIcon(); };
   playBtn.onclick = async () => { if (engine.playing) engine.pause(); else await engine.play(); setPlayIcon(); };
   $('#rew').onclick = () => engine.seek(engine.time - 5);
   $('#fwd').onclick = () => engine.seek(Math.min(dur - 0.1, engine.time + 5));
-  seek.oninput = () => { dragging = true; $('#tCur').textContent = fmtTime(+seek.value); setRangeFill(seek); };
-  seek.onchange = () => { engine.seek(+seek.value); dragging = false; };
+
+  /* waveform: peaks of the whole mix, tap or drag to move through the song */
+  const wave = $('#wave'), cv = $('#waveCv'), cx = cv.getContext('2d');
+  const peaks = songPeaks(song, 900);
+  let wCss = null, wKey = '';
+  const drawWave = (t, force) => {
+    const w = wave.clientWidth, h = wave.clientHeight; if (!w || !h) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const key = w + 'x' + h + 'x' + dpr + document.documentElement.dataset.theme;
+    if (key !== wKey) { wKey = key; cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); const cs = getComputedStyle(document.documentElement); wCss = { acc: cs.getPropertyValue('--accent').trim() || '#8ab4ff', mut: cs.getPropertyValue('--muted').trim() || '#888' }; force = true; }
+    cx.setTransform(dpr, 0, 0, dpr, 0, 0); cx.clearRect(0, 0, w, h);
+    const lo = set.loopA, hi = set.loopB, hasLoop = lo != null && hi != null && hi > lo;
+    if (hasLoop) {
+      cx.globalAlpha = engine.loop ? 0.28 : 0.14; cx.fillStyle = wCss.acc;
+      cx.fillRect(lo / dur * w, 0, (hi - lo) / dur * w, h); cx.globalAlpha = 1;
+    }
+    const bw = 3, gap = 1, step = bw + gap, bars = Math.max(1, Math.floor(w / step)), mid = h / 2, px = t / dur * w;
+    for (let b = 0; b < bars; b++) {
+      const x = b * step, a = Math.floor(b / bars * peaks.length), z = Math.max(a + 1, Math.floor((b + 1) / bars * peaks.length));
+      let v = 0; for (let q = a; q < z && q < peaks.length; q++) if (peaks[q] > v) v = peaks[q];
+      const bh = Math.max(2, v * (h - 12));
+      cx.fillStyle = x + bw / 2 <= px ? wCss.acc : wCss.mut; cx.globalAlpha = x + bw / 2 <= px ? 1 : 0.45;
+      cx.fillRect(x, mid - bh / 2, bw, bh);
+    }
+    cx.globalAlpha = 1;
+    if (hasLoop) { cx.fillStyle = wCss.acc; cx.fillRect(lo / dur * w - 1, 0, 2, h); cx.fillRect(hi / dur * w - 1, 0, 2, h); }
+    cx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--text').trim() || '#fff';
+    cx.fillRect(Math.min(w - 2, Math.max(0, px - 1)), 0, 2, h);
+  };
+  const posOf = e => { const r = wave.getBoundingClientRect(); return Math.max(0, Math.min(dur - 0.05, (e.clientX - r.left) / r.width * dur)); };
+  wave.onpointerdown = e => { if (e.button > 0) return; dragging = true; dragT = posOf(e); try { wave.setPointerCapture(e.pointerId); } catch(x) {} $('#tCur').textContent = fmtTime(dragT); drawWave(dragT); e.preventDefault(); };
+  wave.onpointermove = e => { if (!dragging) return; dragT = posOf(e); $('#tCur').textContent = fmtTime(dragT); drawWave(dragT); };
+  wave.onpointerup = e => { if (!dragging) return; dragT = posOf(e); dragging = false; engine.seek(dragT); drawWave(dragT); };
+  wave.onpointercancel = () => { dragging = false; };
+  wave.onkeydown = e => {
+    const d = e.key === 'ArrowLeft' ? -5 : e.key === 'ArrowRight' ? 5 : 0; if (!d) return;
+    e.preventDefault(); engine.seek(Math.max(0, Math.min(dur - 0.1, engine.time + d)));
+  };
+  window.addEventListener('resize', () => { wKey = ''; });
   const tick = () => {
-    if (!dragging) { seek.value = engine.time; setRangeFill(seek); $('#tCur').textContent = fmtTime(engine.time); }
+    if (!dragging) { $('#tCur').textContent = fmtTime(engine.time); wave.setAttribute('aria-valuenow', Math.round(engine.time)); drawWave(engine.time); }
     raf = requestAnimationFrame(tick);
   };
   tick();
@@ -2020,7 +2161,6 @@ async function renderPlayer(id){
 
   { const mv = $('#mVol'); setRangeFill(mv); mv.oninput = () => { set.master = +mv.value / 100; setRangeFill(mv); engine.setGains(playGains(set, song.stems)); }; mv.onchange = save; }
   if (meta.local) {
-    app.querySelectorAll('.splitcard .seg button').forEach(b => b.onclick = () => { S.stemsMode = +b.dataset.n; save(); app.querySelectorAll('.splitcard .seg button').forEach(x => x.classList.toggle('on', x === b)); });
     var paintSrv = ok => {
       const n = $('#srvNote'), go = $('#splitGo'); if (!n || !go) return;
       n.hidden = ok === true; go.disabled = ok === false;
@@ -2033,6 +2173,7 @@ async function renderPlayer(id){
     $('#splitGo').onclick = async () => {
       if (song.length / song.sr > 600) { toast(T.tooLong); return; }
       if (!(await checkServer())) { paintSrv(false); toast(T.srvDown); return; }
+      const keep = await askStems(); if (!keep) return;
       engine.pause();
       const modal = $('#modal'), bar = $('#mBar i'), cancel = $('#mCancel'); let stop = false;
       $('#mTitle').textContent = T.uploading; $('#mName').textContent = song.title; bar.style.width = '0%'; $('#mGo').hidden = true;
@@ -2044,7 +2185,7 @@ async function renderPlayer(id){
         if (t === T.serverSplitting) { cancel.textContent = T.bgSplit; cancel.onclick = () => { bg = true; modal.hidden = true; toast(T.bgToast); location.hash = ''; }; }
       };
       try {
-        const res = await serverSplit(LOCAL[id].file, song, S.stemsMode, onPhase, p => { if (!bg) bar.style.width = Math.round(p * 100) + '%'; }, () => stop);
+        const res = await serverSplit(LOCAL[id].file, song, keep, onPhase, p => { if (!bg) bar.style.width = Math.round(p * 100) + '%'; }, () => stop);
         if (bg) { toast(T.splitDone + ' ' + res.title); if ($('#lib')) paintLib(); return; }
         modal.hidden = true; toast(T.savedToast); location.hash = '#song-' + res.id;
       } catch(e) {
