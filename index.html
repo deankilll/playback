@@ -175,6 +175,10 @@ input[type=range]{height:44px}
 .card.drop{position:relative}
 .card.drop.over{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--surface))}
 .card.drop .dh{text-align:center;color:var(--muted);font-size:13px;margin-top:8px}
+.card.drop .dh:empty{display:none}
+.howto{margin:12px 0 0;padding:0 22px 0 0;color:var(--muted);font-size:14px;line-height:1.55}
+.howto li{margin:2px 0}
+.howtip{margin:8px 0 0;text-align:center;color:var(--muted);font-size:13px}
 .card.drop.over .upl{border-color:var(--accent)}
 .opts{display:flex;flex-direction:column;gap:8px;margin:14px 0 6px;text-align:start}
 .opt{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 14px;border-radius:14px;border:1px solid var(--line);background:transparent;color:var(--text);font-size:16px;font-weight:700;width:100%}
@@ -1027,7 +1031,7 @@ class PitchShifter {
 </script>
 <script>
 'use strict';
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 
 /* ---------- all user-facing text ---------- */
 const T = {
@@ -1038,7 +1042,7 @@ const T = {
   splitKeepNote: 'ערוץ שלא סימנת יתמזג לתוך "אחר"',
   splitInstr: 'שיר בלי שירה, למשל עם חליל או כינור? בטל את "קול" כדי שהכלי לא ייחשב קול אנושי.',
   otherLocked: 'תמיד פעיל',
-  dropHere: 'אפשר גם לגרור לכאן קובץ שיר',
+  dropHere: '',
   dropRelease: 'עזוב כאן כדי לפתוח',
   dropNotAudio: 'זה לא קובץ שמע',
   waveLabel: 'גל קול, לחיצה או גרירה למעבר בשיר',
@@ -1080,7 +1084,10 @@ const T = {
   tempoName: 'טמפו',
   toneName: 'טון',
   exportFail: 'יצירת הקובץ נכשלה',
-  upload: 'העלאת שיר מהמכשיר',
+  upload: 'גל תלחצי פה בלי פאניקה',
+  howPhone: ['לחצי על הכפתור למעלה', 'בחרי "קבצים" ומצאי את השיר', 'השיר נפתח. אפשר לשנות טמפו וסולם, או ללחוץ "פיצול"'],
+  howDesk: ['גררי את קובץ השיר לכאן, או לחצי על הכפתור ובחרי אותו מהמחשב', 'השיר נפתח. אפשר לשנות טמפו וסולם, או ללחוץ "פיצול"'],
+  howIos: 'שיר מוואטסאפ? פתחי אותו, לחצי שיתוף ואז "שמירה בקבצים"',
   uploadHint: 'MP3, WAV, M4A',
   decoding: 'קורא את הקובץ…',
   decodeFail: 'אי אפשר לקרוא את הקובץ הזה',
@@ -1738,6 +1745,9 @@ function songPeaks(song, n){
   if (mx > 0) for (let b = 0; b < n; b++) out[b] = Math.pow(out[b] / mx, 0.7);
   return out;
 }
+const IS_PHONE = (() => { try { return /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) || matchMedia('(pointer: coarse)').matches; } catch(e) { return false; } })();
+const IS_IOS = (() => { try { return /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); } catch(e) { return false; } })();
+function howTo(){ const l = IS_PHONE ? T.howPhone : T.howDesk; return `<ol class="howto">${l.map(x => `<li>${x}</li>`).join('')}</ol>` + (IS_IOS ? `<div class="howtip">${T.howIos}</div>` : ''); }
 let dropBound = false;
 function bindDrop(){
   if (dropBound) return; dropBound = true;
@@ -1821,6 +1831,7 @@ function renderHome(){
     <div class="card drop" id="dropCard">
       <button class="btn upl" id="uplBtn">${I.up}<span>${T.upload}</span></button>
       <div class="dh" id="dropHint">${T.dropHere}</div>
+      ${howTo()}
       <input type="file" id="fileIn" accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg,.aac" hidden>
       <input type="file" id="blkIn" accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg,.aac" hidden>
     </div>
